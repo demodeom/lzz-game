@@ -13,6 +13,25 @@
 | R1 | 账号注册 | 用户使用账号 + 密码创建账户，账号需唯一 |
 | R2 | 账号登录 | 用户使用已注册的账号 + 密码登录 |
 | R3 | 控制台 | 登录成功后进入控制台页面；未登录访问控制台应被拦截 |
+| R4 | 添加 QQ / 微信账号 | 支持添加 QQ 或微信账号，展示登录二维码；登录二维码从 https://gamesafe.qq.com/index.shtml 网站获取 |
+| R5 | 采集「处罚查询」数据 | 登录成功后自动采集 `/api/proxy/punish_query` 接口数据；浏览器由后台打开，由用户在浏览器中登录账号 |
+| R6 | 采集「举报查询」数据 | 登录成功后自动采集 `/api/proxy/user_report` 接口数据 |
+| R7 | 会话本地持久化 | 登录成功后将会话数据保存到本地；下次直接复用会话通过接口获取数据，无需重新登录 |
+| R8 | 控制台默认视图 | 后台控制台默认展示已添加的 QQ / 微信账号列表 |
+
+## 技术调研记录（2026-12-27，匿名访问）
+
+- 登录入口：`https://gamesafe.qq.com/index.shtml` 顶部「登录」按钮 → 弹出 `https://gamesafe.qq.com/login-ui/index.html` 弹层，内含「QQ登录」「微信扫码登录」两个选项
+  - QQ：内嵌 `graph.qq.com/oauth2.0/authorize` → `xui.ptlogin2.qq.com`，二维码为 `<img class="qrImg" id="qrlogin_img" src="https://xui.ptlogin2.qq.com/ssl/ptqrshow?...">`
+  - 微信：内嵌 `open.weixin.qq.com/connect/qrconnect`，二维码为 `<img class="qrcode js_qrcode_img" src="https://open.weixin.qq.com/connect/qrcode/...">`
+- 登录态判断：`GET https://gamesafe.qq.com/me?level=2`，已登录返回 `{ ret: 0, data: { nickname, head_url, login_type } }`，`login_type` 为 `QQ` / `WX`；未登录返回 `{ ret: -6, data: "未登录，请重新登录。" }`
+- 处罚查询接口：`GET https://gamesafe.qq.com/api/proxy/punish_query?query_type=3&limit=10`
+  - 参数：`query_type`（1 生效中 / 2 历史 / 3 两者）、`limit`、`end_date`（翻页用上一页最后一条的 `start_stmp`）；微信登录需额外带 `user_id`（QQ 号或微信 openid，自动从 cookie 取）
+  - 返回：`{ err, data: [生效中处罚], history_list: [历史处罚] }`，`err === -6` 表示登录态失效
+- 举报查询接口：`GET https://gamesafe.qq.com/api/proxy/user_report?plat=all`
+  - 返回：`{ err, data: [举报记录] }`，`err === -6` 表示登录态失效
+- 未登录直接请求以上接口均返回 `err: -6`，说明采集必须在已登录的浏览器上下文中进行
+- 本机环境：`/usr/bin/chromium-browser` 可用，可用 Playwright 驱动
 
 ## 待确认项
 
