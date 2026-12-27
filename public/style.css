@@ -375,7 +375,7 @@ a {
 
 .console-layout {
   display: grid;
-  grid-template-columns: 144px minmax(0, 1fr);
+  grid-template-columns: 168px minmax(0, 1fr);
   width: 100%;
   min-height: calc(100dvh - 61px);
 }
@@ -1477,7 +1477,7 @@ html:has(.detail-drawer[open]) {
   }
 
   .console-layout {
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 88px minmax(0, 1fr);
   }
 
   .console-layout > main {

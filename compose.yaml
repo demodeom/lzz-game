@@ -1,0 +1,12 @@
+services:
+  console:
+    image: lzz-game:local
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+    volumes:
+      - console-data:/app/data
+
+volumes:
+  console-data:

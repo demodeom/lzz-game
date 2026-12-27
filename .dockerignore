@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!server.js
+!src/
+!src/**
+!public/
+!public/**
+!views/
+!views/**
