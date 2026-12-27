@@ -338,8 +338,6 @@ a {
 }
 
 .topbar-inner {
-  max-width: 1160px;
-  margin: 0 auto;
   height: 60px;
   padding: 0 24px;
   display: flex;
@@ -375,10 +373,83 @@ a {
 
 /* ------------------------------ 布局 ------------------------------ */
 
-.container {
-  max-width: 1160px;
-  margin: 0 auto;
+.console-layout {
+  display: grid;
+  grid-template-columns: 144px minmax(0, 1fr);
+  width: 100%;
+  min-height: calc(100dvh - 61px);
+}
+
+.console-layout > main {
   padding: 28px 24px 64px;
+}
+
+.console-nav {
+  position: sticky;
+  top: 61px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 61px);
+  padding: 20px 8px;
+  background: var(--card);
+  border-inline-end: 1px solid var(--line);
+}
+
+.console-nav :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.settings-nav {
+  margin-top: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.settings-nav:hover {
+  background: var(--primary-soft);
+}
+
+.console-nav svg {
+  flex: none;
+}
+
+.console-nav [aria-current='page'] {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.settings-card + .settings-card {
+  margin-top: 14px;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.settings-actions a {
+  text-decoration: none;
+}
+
+.settings-actions input[type='time'] {
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
 }
 
 .page-head {
@@ -444,46 +515,7 @@ a {
   flex-wrap: wrap;
 }
 
-/* ------------------------------ 账号卡片 ------------------------------ */
-
-.account-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 16px;
-}
-
-.account-card {
-  background: var(--card);
-  border-radius: 16px;
-  border: 1px solid var(--line);
-  padding: 18px;
-  box-shadow: var(--shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  transition: box-shadow 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
-}
-
-.account-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 30px rgba(20, 30, 60, 0.1);
-  border-color: #d6ddeb;
-}
-
-.account-card.expired {
-  border-color: #f5c9c9;
-}
-
-.account-card.pending {
-  border-color: #f3d9a4;
-}
-
-.card-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
+/* ------------------------------ 账号列表 ------------------------------ */
 
 .avatar {
   width: 44px;
@@ -500,31 +532,12 @@ a {
   overflow: hidden;
 }
 
-.avatar.large {
-  width: 56px;
-  height: 56px;
-  font-size: 20px;
-}
-
 .avatar.fallback.qq {
   background: linear-gradient(135deg, #28c3fb, #0a9bd4);
 }
 
 .avatar.fallback.wechat {
   background: linear-gradient(135deg, #22d47f, #06a854);
-}
-
-.card-title {
-  min-width: 0;
-  flex: 1;
-}
-
-.card-name {
-  font-weight: 700;
-  font-size: 15px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .card-tags {
@@ -591,185 +604,86 @@ a {
   color: var(--blue);
 }
 
-.card-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
+/* ------------------------------ 详情 ------------------------------ */
 
-.stat {
-  background: #f7f8fb;
-  border-radius: 10px;
-  padding: 10px 12px;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.stat strong {
-  font-size: 20px;
-  line-height: 1.1;
+.detail-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(820px, 100%);
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
   color: var(--text);
+  overflow: visible;
+  box-shadow: var(--shadow-lg);
 }
 
-.stat span {
-  color: var(--muted);
-  font-size: 12px;
+.detail-drawer::backdrop {
+  background: rgba(16, 24, 40, 0.48);
 }
 
-.card-meta {
+html:has(.detail-drawer[open]) {
+  overflow: hidden;
+}
+
+.drawer-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  height: 100%;
+  padding: 20px clamp(14px, 3vw, 24px);
+  overflow: hidden;
 }
 
-.meta-row {
-  display: flex;
-  gap: 10px;
-}
-
-.meta-label {
-  color: var(--muted);
+.drawer-body > :not(.detail-content) {
   flex: none;
-  width: 64px;
 }
 
-.card-error {
-  margin-top: 4px;
-  background: var(--red-soft);
-  color: var(--red);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
-  word-break: break-all;
-}
-
-.credit-strip {
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: linear-gradient(135deg, #f2f6ff, #fbfcff);
-  border: 1px solid #e0e9fb;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.credit-main {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.credit-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: #36507f;
-  letter-spacing: 0.2px;
-}
-
-.credit-score {
-  font-size: 26px;
-  line-height: 1.1;
-  font-weight: 800;
-  color: #1b2a5c;
-}
-
-.credit-score.empty {
-  color: #b3bacb;
-}
-
-.credit-unit {
-  font-size: 12px;
-  color: var(--muted);
-  margin-left: -4px;
-}
-
-.credit-main .pill {
-  margin-left: auto;
-}
-
-.credit-strip-foot {
+.drawer-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.credit-strip-foot .btn {
-  flex-shrink: 0;
-}
-
-.credit-sub {
-  font-size: 12px;
-  color: #33405a;
-  word-break: break-word;
-  flex: 1 1 auto;
-  min-width: 120px;
-}
-
-.cf-strip {
-  background: linear-gradient(135deg, #fff7ed, #fffdf8);
-  border-color: #fbe3c4;
-}
-
-.cf-label {
-  color: #8a5300;
-}
-
-.cf-strip .credit-score {
-  color: #5c3b00;
-}
-
-.cf-strip .credit-score.empty {
-  color: #c9b89f;
-}
-
-.card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: auto;
-  padding-top: 4px;
-}
-
-/* ------------------------------ 详情 ------------------------------ */
-
-.back-btn {
+  gap: 12px;
   margin-bottom: 16px;
+}
+
+.drawer-heading h2 {
+  font-size: 20px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-drawer[open] {
+    animation: drawer-in 0.18s ease-out;
+  }
+
+  @keyframes drawer-in {
+    from { translate: 100% 0; }
+  }
 }
 
 .detail-head-card {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 16px;
-  padding: 18px;
+  padding: 10px 12px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  box-shadow: var(--shadow);
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .detail-title {
-  flex: 1;
-  min-width: 220px;
+  flex: 1 1 130px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .detail-name {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
-}
-
-.detail-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 18px;
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 8px;
 }
 
 .detail-actions {
@@ -780,6 +694,7 @@ a {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin: 20px 0 14px;
   border-bottom: 1px solid var(--line);
@@ -810,6 +725,70 @@ a {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.detail-content > :not(.record-section) {
+  flex: none;
+}
+
+.record-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.record-section:has(.record-scroll) {
+  flex: 1;
+}
+
+.record-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 600px), (max-height: 650px) {
+  .drawer-body {
+    padding-block: 10px;
+  }
+
+  .drawer-heading {
+    margin-bottom: 8px;
+  }
+
+  .drawer-body .detail-head-card,
+  .drawer-body .data-section {
+    padding: 8px 10px;
+  }
+
+  .drawer-body .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 8px 0;
+  }
+
+  .drawer-body .tab {
+    flex: none;
+    padding: 6px 8px;
+    margin-bottom: 0;
+  }
+
+  .detail-content {
+    gap: 6px;
+  }
+
+  .drawer-body .section-title {
+    margin-bottom: 6px;
+  }
+}
+
+@media (max-height: 520px) {
+  .drawer-body .fetched-at {
+    display: none;
+  }
 }
 
 .loading-block {
@@ -861,6 +840,26 @@ a {
   box-shadow: var(--shadow);
 }
 
+.report-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  text-align: center;
+}
+
+.report-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.report-stats dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .section-title {
   font-size: 15px;
   display: flex;
@@ -903,6 +902,7 @@ a {
 
 .data-table th {
   text-align: left;
+  vertical-align: middle;
   background: #f7f8fb;
   color: #4a5468;
   font-weight: 600;
@@ -914,7 +914,7 @@ a {
 .data-table td {
   padding: 10px 12px;
   border-bottom: 1px solid #f0f2f6;
-  vertical-align: top;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
@@ -933,26 +933,131 @@ a {
   word-break: break-word;
 }
 
+.account-table-wrap {
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.account-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.account-sort:hover,
+.account-table [aria-sort] .account-sort {
+  color: var(--primary);
+}
+
+.account-table tbody th {
+  background: var(--card);
+  border-bottom-color: #f0f2f6;
+  color: var(--text);
+  white-space: normal;
+}
+
+.account-table tbody tr:last-child th {
+  border-bottom: none;
+}
+
+.account-table tbody tr:hover th {
+  background: #fafbfe;
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 140px;
+  max-width: 200px;
+  overflow-wrap: anywhere;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-table tbody tr {
+  cursor: pointer;
+}
+
+.account-table .account-row-actions {
+  cursor: default;
+}
+
+.account-identity .avatar {
+  width: 34px;
+  height: 34px;
+}
+
+.account-table .account-status,
+.account-cell-details {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.account-status {
+  min-width: 80px;
+}
+
+.account-status > div {
+  margin-top: 4px;
+}
+
+.account-cell-details {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 132px;
+  max-width: 180px;
+}
+
+.credit-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn.icon-btn {
+  aspect-ratio: 1;
+  padding-inline: 0;
+}
+
 .fetched-at {
   color: var(--muted);
   font-size: 12px;
   text-align: right;
 }
 
-.credit-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .credit-hero {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 6px 24px;
   flex-wrap: wrap;
+  padding-block: 8px;
   background: linear-gradient(135deg, #f2f6ff, #ffffff 65%);
   border-color: #dbe6ff;
+}
+
+.credit-hero-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .credit-hero-label {
@@ -966,11 +1071,10 @@ a {
   align-items: baseline;
   gap: 6px;
   line-height: 1.05;
-  margin-top: 4px;
 }
 
 .credit-hero-score strong {
-  font-size: 52px;
+  font-size: 28px;
   font-weight: 800;
   color: #1b2a5c;
   letter-spacing: -1px;
@@ -982,7 +1086,6 @@ a {
 }
 
 .credit-hero-time {
-  margin-top: 6px;
   font-size: 13px;
   color: #33405a;
   font-weight: 600;
@@ -1002,6 +1105,9 @@ a {
 }
 
 .cf-time-sub {
+  flex: 1 1 192px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 400;
   color: #667085;
 }
@@ -1370,12 +1476,23 @@ a {
     display: none;
   }
 
-  .container {
+  .console-layout {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .console-layout > main {
     padding: 20px 14px 48px;
   }
 
-  .account-grid {
-    grid-template-columns: 1fr;
+  .console-nav {
+    padding: 14px 4px;
+  }
+
+  .console-nav :is(a, button) {
+    justify-content: center;
+    gap: 4px;
+    padding-inline: 4px;
+    font-size: 12px;
   }
 
   .page-actions {

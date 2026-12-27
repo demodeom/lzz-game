@@ -40,6 +40,7 @@ const PLATFORMS = ['qq', 'wechat'];
 
 const app = express();
 app.disable('x-powered-by');
+app.use('/api/settings/sessions/import', express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(ROOT, 'public'), { index: false }));
 
@@ -171,7 +172,7 @@ function toAccountDTO(row) {
     status: row.status,
     lastLoginAt: row.last_login_at || null,
     lastCollectAt: row.last_collect_at || null,
-    collectStatus: row.collect_status || 'idle',
+    collectStatus: collectLocks.has(row.id) ? 'running' : row.collect_status || 'idle',
     lastError: row.last_error || null,
     punishCount: row.punish_count || 0,
     reportCount: row.report_count || 0,
@@ -202,19 +203,44 @@ function readCollection(accountId, kind) {
   }
 }
 
+function creditChange7d(credit) {
+  if (!Array.isArray(credit?.history)) return null;
+  const history = credit.history
+    .filter((point) => point?.score != null && String(point.score).trim() !== '')
+    .map((point) => {
+      const timestamp = Number(point.timestamp);
+      const dateText = String(point.date || '').trim().replace(/[./]/g, '-');
+      const time = timestamp > 0
+        ? (timestamp > 1e12 ? timestamp : timestamp * 1000)
+        : Date.parse(`${dateText}T00:00:00+08:00`);
+      return { time, score: Number(point.score) };
+    })
+    .filter((point) => Number.isFinite(point.time) && Number.isFinite(point.score))
+    .sort((a, b) => a.time - b.time);
+  const latest = history.at(-1);
+  if (!latest) return null;
+  // 使用最近一条历史记录作为窗口终点，取最近 7 个自然日内最早的记录。
+  // 这样即使历史数据只覆盖 3-6 天，也能展示这段已有数据的分数变化。
+  const cutoff = latest.time - 6 * 86400 * 1000;
+  const recent = history.filter((point) => point.time >= cutoff);
+  const start = recent[0] || history[0];
+  return latest.time > start.time ? latest.score - start.score : null;
+}
+
 function cleanupAccountFiles(accountId) {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
   try {
-    fs.rmSync(sessionFileFor(accountId), { force: true });
+    fs.rmSync(row?.session_file || sessionFileFor(accountId), { force: true });
   } catch {
     /* ignore */
   }
   try {
-    fs.rmSync(creditSessionFileFor(accountId), { force: true });
+    fs.rmSync(row?.credit_session_file || creditSessionFileFor(accountId), { force: true });
   } catch {
     /* ignore */
   }
   try {
-    fs.rmSync(cfSessionFileFor(accountId), { force: true });
+    fs.rmSync(row?.cf_session_file || cfSessionFileFor(accountId), { force: true });
   } catch {
     /* ignore */
   }
@@ -256,6 +282,7 @@ function collectCreditForAccount(accountId) {
         throw new SessionExpiredError('本地信用分会话文件损坏，请重新扫码登录腾讯游戏信用');
       }
       const result = await collectCredit({ cookies: saved.cookies || [] });
+      if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) throw new Error('账号不存在');
       const now = nowIso();
       const dir = collectionDirFor(accountId);
       fs.mkdirSync(dir, { recursive: true });
@@ -338,6 +365,7 @@ function collectCfForAccount(accountId) {
         throw new SessionExpiredError('本地穿越火线安全分会话文件损坏，请重新扫码登录穿越火线安全分');
       }
       const result = await collectCfSafe({ cookies: saved.cookies || [] });
+      if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) throw new Error('账号不存在');
       const now = nowIso();
       const dir = collectionDirFor(accountId);
       fs.mkdirSync(dir, { recursive: true });
@@ -392,112 +420,105 @@ function collectForAccount(accountId) {
   const task = (async () => {
     const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
     if (!row) throw new Error('账号不存在');
-    if (!row.session_file || !fs.existsSync(row.session_file)) {
+    const [gamesafe] = await Promise.allSettled([
+      collectGameSafeForAccount(row),
+      row.credit_session_file && fs.existsSync(row.credit_session_file) ? collectCreditForAccount(accountId) : null,
+      row.cf_session_file && fs.existsSync(row.cf_session_file) ? collectCfForAccount(accountId) : null,
+    ]);
+    if (gamesafe.status === 'rejected') throw gamesafe.reason;
+    return gamesafe.value;
+  })().finally(() => collectLocks.delete(accountId));
+  collectLocks.set(accountId, task);
+  return task;
+}
+
+async function collectGameSafeForAccount(row) {
+  const accountId = row.id;
+  if (!row.session_file || !fs.existsSync(row.session_file)) {
+    db.prepare(
+      "UPDATE accounts SET status = 'expired', collect_status = 'error', last_error = ? WHERE id = ?"
+    ).run('本地会话不存在，请重新扫码登录', accountId);
+    throw new SessionExpiredError('本地会话不存在，请重新扫码登录');
+  }
+
+  db.prepare("UPDATE accounts SET collect_status = 'running', last_error = NULL WHERE id = ?").run(accountId);
+  try {
+    let saved;
+    try {
+      saved = JSON.parse(fs.readFileSync(row.session_file, 'utf8'));
+    } catch {
+      throw new SessionExpiredError('本地会话文件损坏，请重新扫码登录');
+    }
+    const result = await collectAccount({ cookies: saved.cookies || [] });
+    if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) throw new Error('账号不存在');
+    const now = nowIso();
+    const dir = collectionDirFor(accountId);
+    fs.mkdirSync(dir, { recursive: true });
+
+    if (result.punish) {
+      fs.writeFileSync(
+        path.join(dir, 'punish.json'),
+        JSON.stringify(
+          { active: result.punish.active, history: result.punish.history, fetchedAt: now },
+          null,
+          2
+        )
+      );
+    }
+    if (result.report) {
+      fs.writeFileSync(
+        path.join(dir, 'report.json'),
+        JSON.stringify({ items: result.report.items, fetchedAt: now }, null, 2)
+      );
+    }
+    fs.writeFileSync(row.session_file, JSON.stringify({ savedAt: now, cookies: result.cookies }, null, 2), {
+      mode: 0o600,
+    });
+
+    const platform =
+      String(result.me.login_type || '').toUpperCase() === 'WX' ? 'wechat' : row.platform || 'qq';
+    const uid = String(result.me.nickname ?? result.me.uin ?? result.me.openid ?? row.uid ?? '').trim();
+    const avatar = normalizeAvatar(result.me.head_url || result.me.headimg || row.avatar) || null;
+    const errs = Object.values(result.errors || {});
+    const anyData = !!(result.punish || result.report);
+    const punishCount = result.punish
+      ? result.punish.active.length + result.punish.history.length
+      : row.punish_count || 0;
+    const reportCount = result.report ? result.report.items.length : row.report_count || 0;
+
+    db.prepare(
+      `UPDATE accounts
+          SET platform = ?, uid = ?, nickname = ?, avatar = ?, status = 'active',
+              last_collect_at = ?, collect_status = ?, last_error = ?,
+              punish_count = ?, report_count = ?
+        WHERE id = ?`
+    ).run(
+      platform,
+      uid || null,
+      String(result.me.nickname ?? '').trim() || row.nickname,
+      avatar,
+      anyData ? now : row.last_collect_at,
+      anyData ? 'done' : 'error',
+      errs.length ? errs.join('；') : null,
+      punishCount,
+      reportCount,
+      accountId
+    );
+
+    return result;
+  } catch (err) {
+    if (err instanceof SessionExpiredError) {
       db.prepare(
         "UPDATE accounts SET status = 'expired', collect_status = 'error', last_error = ? WHERE id = ?"
-      ).run('本地会话不存在，请重新扫码登录', accountId);
-      throw new SessionExpiredError('本地会话不存在，请重新扫码登录');
-    }
-
-    db.prepare("UPDATE accounts SET collect_status = 'running', last_error = NULL WHERE id = ?").run(accountId);
-    try {
-      let saved;
-      try {
-        saved = JSON.parse(fs.readFileSync(row.session_file, 'utf8'));
-      } catch {
-        throw new SessionExpiredError('本地会话文件损坏，请重新扫码登录');
-      }
-      const result = await collectAccount({ cookies: saved.cookies || [] });
-      const now = nowIso();
-      const dir = collectionDirFor(accountId);
-      fs.mkdirSync(dir, { recursive: true });
-
-      if (result.punish) {
-        fs.writeFileSync(
-          path.join(dir, 'punish.json'),
-          JSON.stringify(
-            { active: result.punish.active, history: result.punish.history, fetchedAt: now },
-            null,
-            2
-          )
-        );
-      }
-      if (result.report) {
-        fs.writeFileSync(
-          path.join(dir, 'report.json'),
-          JSON.stringify({ items: result.report.items, fetchedAt: now }, null, 2)
-        );
-      }
-      fs.writeFileSync(row.session_file, JSON.stringify({ savedAt: now, cookies: result.cookies }, null, 2), {
-        mode: 0o600,
-      });
-
-      const platform =
-        String(result.me.login_type || '').toUpperCase() === 'WX' ? 'wechat' : row.platform || 'qq';
-      const uid = String(result.me.nickname ?? result.me.uin ?? result.me.openid ?? row.uid ?? '').trim();
-      const avatar = normalizeAvatar(result.me.head_url || result.me.headimg || row.avatar) || null;
-      const errs = Object.values(result.errors || {});
-      const anyData = !!(result.punish || result.report);
-      const punishCount = result.punish
-        ? result.punish.active.length + result.punish.history.length
-        : row.punish_count || 0;
-      const reportCount = result.report ? result.report.items.length : row.report_count || 0;
-
-      db.prepare(
-        `UPDATE accounts
-            SET platform = ?, uid = ?, nickname = ?, avatar = ?, status = 'active',
-                last_collect_at = ?, collect_status = ?, last_error = ?,
-                punish_count = ?, report_count = ?
-          WHERE id = ?`
-      ).run(
-        platform,
-        uid || null,
-        String(result.me.nickname ?? '').trim() || row.nickname,
-        avatar,
-        now,
-        anyData ? 'done' : 'error',
-        errs.length ? errs.join('；') : null,
-        punishCount,
-        reportCount,
+      ).run(err.message, accountId);
+    } else {
+      db.prepare("UPDATE accounts SET collect_status = 'error', last_error = ? WHERE id = ?").run(
+        err?.message || '采集失败',
         accountId
       );
-
-      // 已登录腾讯游戏信用时，同时刷新最新信用分与近 15 天数据；失败不影响处罚/举报结果
-      if (row.credit_session_file && fs.existsSync(row.credit_session_file)) {
-        try {
-          await collectCreditForAccount(accountId);
-        } catch (err) {
-          console.error('[credit] collect error:', err?.message || err);
-        }
-      }
-      // 已登录穿越火线安全分时，同时刷新最新安全分与历史；失败不影响其它结果
-      if (row.cf_session_file && fs.existsSync(row.cf_session_file)) {
-        try {
-          await collectCfForAccount(accountId);
-        } catch (err) {
-          console.error('[cfsafe] collect error:', err?.message || err);
-        }
-      }
-      return result;
-    } catch (err) {
-      if (err instanceof SessionExpiredError) {
-        db.prepare(
-          "UPDATE accounts SET status = 'expired', collect_status = 'error', last_error = ? WHERE id = ?"
-        ).run(err.message, accountId);
-      } else {
-        db.prepare("UPDATE accounts SET collect_status = 'error', last_error = ? WHERE id = ?").run(
-          err?.message || '采集失败',
-          accountId
-        );
-      }
-      throw err;
     }
-  })();
-
-  collectLocks.set(accountId, task);
-  return task.finally(() => {
-    if (collectLocks.get(accountId) === task) collectLocks.delete(accountId);
-  });
+    throw err;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -541,7 +562,9 @@ function handleLoginSuccess(userId, targetAccountId, me, cookies, session) {
   }
 
   // 1. 先保存会话数据，立即结束扫码流程
-  const sfile = sessionFileFor(targetId);
+  const target = db.prepare('SELECT session_file FROM accounts WHERE id = ? AND user_id = ?').get(targetId, userId);
+  if (!target) throw new Error('账号不存在或已删除');
+  const sfile = target.session_file || sessionFileFor(targetId);
   fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
   db.prepare(
     `UPDATE accounts
@@ -586,7 +609,7 @@ function handleCreditLoginSuccess(userId, accountId, platform, status, cookies) 
   if (!row) throw new Error('账号不存在或已删除');
 
   const now = nowIso();
-  const sfile = creditSessionFileFor(accountId);
+  const sfile = row.credit_session_file || creditSessionFileFor(accountId);
   fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
 
   const nickname = String(status?.nickname || '').trim() || row.nickname || null;
@@ -635,7 +658,7 @@ function handleCfLoginSuccess(userId, accountId, status, cookies) {
   if (!row) throw new Error('账号不存在或已删除');
 
   const now = nowIso();
-  const sfile = cfSessionFileFor(accountId);
+  const sfile = row.cf_session_file || cfSessionFileFor(accountId);
   fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
   db.prepare(
     `UPDATE accounts
@@ -669,9 +692,162 @@ function startCfLoginForAccount(userId, accountId, platform, sessionId = null) {
 /* 账号接口                                                            */
 /* ------------------------------------------------------------------ */
 
+const bulkRefreshes = new Map();
+const defaultRefreshTime = '01:00';
+
+function refreshAllAccounts(userId) {
+  const existing = bulkRefreshes.get(userId);
+  if (existing?.running) return existing;
+  const rows = db.prepare('SELECT id FROM accounts WHERE user_id = ? ORDER BY id').all(userId);
+  const job = { running: true, total: rows.length, completed: 0, failed: 0 };
+  bulkRefreshes.set(userId, job);
+  (async () => {
+    for (const { id } of rows) {
+      try {
+        await collectForAccount(id);
+        const account = toAccountDTO(getAccountRow(id, userId));
+        if (!account || account.collectStatus === 'error' || account.lastError ||
+          (account.hasCreditSession && account.creditError) || (account.hasCfSession && account.cfError)) job.failed++;
+      } catch {
+        job.failed++;
+      } finally {
+        job.completed++;
+      }
+    }
+  })().finally(() => { job.running = false; });
+  return job;
+}
+
+function runScheduledRefreshes() {
+  const beijing = new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+  const day = beijing.slice(0, 10);
+  const time = beijing.slice(11, 16);
+  const users = db.prepare(`
+    SELECT DISTINCT a.user_id FROM accounts a LEFT JOIN console_settings s ON s.user_id = a.user_id
+    WHERE COALESCE(s.refresh_time, ?) = ? AND (s.last_refresh_day IS NULL OR s.last_refresh_day <> ?)
+  `).all(defaultRefreshTime, time, day);
+  const mark = db.prepare(`
+    INSERT INTO console_settings (user_id, last_refresh_day) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET last_refresh_day = excluded.last_refresh_day
+  `);
+  for (const { user_id: userId } of users) {
+    mark.run(userId, day);
+    refreshAllAccounts(userId);
+  }
+}
+
+app.get('/api/settings', requireAuth, (req, res) => {
+  const settings = db.prepare('SELECT refresh_time FROM console_settings WHERE user_id = ?').get(req.user.id);
+  res.json({ refreshTime: settings?.refresh_time ?? defaultRefreshTime });
+});
+
+app.put('/api/settings', requireAuth, (req, res) => {
+  const refreshTime = req.body?.refreshTime;
+  if (typeof refreshTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(refreshTime)) {
+    return res.status(400).json({ error: '请输入有效的更新时间' });
+  }
+  db.prepare(`
+    INSERT INTO console_settings (user_id, refresh_time) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET refresh_time = excluded.refresh_time
+  `).run(req.user.id, refreshTime);
+  res.json({ refreshTime });
+});
+
+const sessionFields = { gamesafe: 'session_file', credit: 'credit_session_file', cf: 'cf_session_file' };
+
+app.get('/api/settings/sessions/export', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM accounts WHERE user_id = ?').all(req.user.id);
+  const accounts = [];
+  for (const row of rows) {
+    const sessions = {};
+    for (const [kind, field] of Object.entries(sessionFields)) {
+      if (!row[field]) continue;
+      try {
+        const saved = JSON.parse(fs.readFileSync(row[field], 'utf8'));
+        if (Array.isArray(saved?.cookies) && saved.cookies.length) sessions[kind] = { cookies: saved.cookies };
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+    }
+    if (Object.keys(sessions).length) {
+      accounts.push({ platform: row.platform, uid: row.uid, nickname: row.nickname, sessions });
+    }
+  }
+  res.set('Cache-Control', 'no-store').attachment('game-sessions.json').json({ version: 1, accounts });
+});
+
+app.post('/api/settings/sessions/import', requireAuth, (req, res) => {
+  const archive = req.body;
+  if (archive?.version !== 1 || !Array.isArray(archive.accounts)) {
+    return res.status(400).json({ error: '请选择通过设置导出的会话 JSON 文件' });
+  }
+  const validCookie = (cookie) => cookie && typeof cookie.name === 'string' && /^[^\s=;,]+$/.test(cookie.name) &&
+    typeof cookie.value === 'string' && !/[\r\n;]/.test(cookie.value) &&
+    typeof cookie.domain === 'string' && /^\.?[a-z0-9.-]+$/i.test(cookie.domain);
+  const validText = (value) => value == null || (typeof value === 'string' && value.length <= 512);
+  const keys = new Set();
+  for (const item of archive.accounts) {
+    const entries = Object.entries(item?.sessions ?? {});
+    const key = item?.uid && `${item.platform}:${item.uid}`;
+    if (!PLATFORMS.includes(item?.platform) || !validText(item.uid) || !validText(item.nickname) ||
+      !entries.length || keys.has(key) || entries.some(([kind, session]) =>
+        !Object.hasOwn(sessionFields, kind) || !Array.isArray(session?.cookies) || !session.cookies.length || !session.cookies.every(validCookie))) {
+      return res.status(400).json({ error: '会话文件包含无效或重复的账号数据' });
+    }
+    if (key) keys.add(key);
+  }
+
+  const userId = req.user.id;
+  const find = db.prepare('SELECT * FROM accounts WHERE user_id = ? AND platform = ? AND uid = ?');
+  const targets = archive.accounts.map((item) => item.uid ? find.get(userId, item.platform, item.uid) : null);
+  if (bulkRefreshes.get(userId)?.running || targets.some((row) => row &&
+    (collectLocks.has(row.id) || creditLocks.has(row.id) || cfLocks.has(row.id)))) {
+    return res.status(409).json({ error: '正在采集，请等待完成后再导入' });
+  }
+  const created = [];
+  const replaced = [];
+  db.exec('BEGIN');
+  try {
+    const insert = db.prepare('INSERT INTO accounts (user_id, platform, uid, nickname, created_at) VALUES (?, ?, ?, ?, ?)');
+    archive.accounts.forEach((item, index) => {
+      const row = targets[index];
+      const id = row?.id ?? Number(insert.run(userId, item.platform, item.uid || null, item.nickname || null, nowIso()).lastInsertRowid);
+      for (const [kind, session] of Object.entries(item.sessions)) {
+        const field = sessionFields[kind];
+        const filename = path.join(SESSION_DIR, `import-${id}-${kind}-${crypto.randomUUID()}.json`);
+        created.push(filename);
+        fs.writeFileSync(filename, JSON.stringify({ savedAt: nowIso(), cookies: session.cookies }), { mode: 0o600, flag: 'wx' });
+        const status = {
+          gamesafe: "status = 'active', collect_status = 'idle', last_error = NULL",
+          credit: "credit_status = 'idle', credit_error = NULL",
+          cf: "cf_status = 'idle', cf_error = NULL",
+        }[kind];
+        db.prepare(`UPDATE accounts SET ${field} = ?, ${status} WHERE id = ?`).run(filename, id);
+        if (row?.[field]) replaced.push(row[field]);
+      }
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    for (const filename of created) fs.rmSync(filename, { force: true });
+    throw err;
+  }
+  for (const filename of replaced) {
+    try { fs.rmSync(filename, { force: true }); } catch { /* 新会话已经保存 */ }
+  }
+  res.json({ imported: archive.accounts.length });
+});
+
+app.post('/api/accounts/refresh-all', requireAuth, (req, res) => {
+  res.status(202).json({ refresh: refreshAllAccounts(req.user.id) });
+});
+
 app.get('/api/accounts', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT * FROM accounts WHERE user_id = ? ORDER BY id DESC').all(req.user.id);
-  res.json({ accounts: rows.map(toAccountDTO) });
+  res.json({ accounts: rows.map((row) => ({
+    ...toAccountDTO(row),
+    creditChange7d: creditChange7d(readCollection(row.id, 'credit')),
+  })), refresh: bulkRefreshes.get(req.user.id) ?? null });
 });
 
 // 扫码登录会话：扫码成功前不写数据库、不产生账号记录
@@ -799,6 +975,7 @@ app.post('/api/accounts/:id/collect', requireAuth, async (req, res) => {
   try {
     await collectForAccount(row.id);
     const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
+    if (!fresh) return res.status(404).json({ error: '账号不存在' });
     const account = toAccountDTO(fresh);
     if (account.collectStatus === 'error' && account.lastError) {
       return res.status(502).json({ error: account.lastError, code: 'COLLECT_ERROR', account });
@@ -902,8 +1079,12 @@ db.prepare("UPDATE accounts SET cf_status = 'idle' WHERE cf_status = 'running'")
 const server = app.listen(PORT, HOST, () => {
   console.log(`[server] 已启动：http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
 });
+const refreshTimer = setInterval(() => {
+  try { runScheduledRefreshes(); } catch (err) { console.error('[scheduled refresh]', err.message); }
+}, 15_000).unref();
 
 function shutdown() {
+  clearInterval(refreshTimer);
   server.close(() => {
     try {
       db.close();

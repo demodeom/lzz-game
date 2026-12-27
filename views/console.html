@@ -21,22 +21,74 @@
     </div>
   </header>
 
-  <main class="container">
-    <section id="listView">
-      <div class="page-head">
-        <div>
-          <h1>账号列表</h1>
-          <p class="muted">已添加的 QQ / 微信账号</p>
+  <div class="console-layout">
+    <nav class="console-nav" aria-label="主菜单">
+      <a href="/console" aria-current="page">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span>控制台</span>
+      </a>
+      <button class="settings-nav" id="settingsBtn" type="button" aria-controls="settingsView">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3h4l.7 2.5 1.8 1 2.5-.7 2 3.4-1.8 1.9v2l1.8 1.9-2 3.4-2.5-.7-1.8 1-.7 2.5h-4l-.7-2.5-1.8-1-2.5.7-2-3.4 1.8-1.9v-2L3 9.2l2-3.4 2.5.7 1.8-1z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        <span>设置</span>
+      </button>
+    </nav>
+    <main>
+      <section id="listView">
+        <div class="page-head">
+          <div>
+            <h1>账号列表</h1>
+            <p class="muted">已添加的 QQ / 微信账号</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn ghost" id="refreshAllBtn" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 7v5h-5 M4 17v-5h5 M4.9 8a8 8 0 0 1 13.5-2L20 8 M4 16l1.6 2a8 8 0 0 0 13.5-2" />
+              </svg>
+              <span>一键刷新</span>
+            </button>
+            <button class="btn primary" id="addBtn" type="button"><span class="plus">＋</span> 添加账号</button>
+          </div>
         </div>
-        <div class="page-actions">
-          <button class="btn primary" id="addBtn" type="button"><span class="plus">＋</span> 添加账号</button>
-        </div>
-      </div>
-      <div id="accounts" class="accounts"></div>
-    </section>
+        <div id="accounts" class="accounts"></div>
+      </section>
+      <section id="settingsView" hidden>
+        <div class="page-head"><h1>设置</h1></div>
+        <section class="data-section settings-card">
+          <h2 class="section-title">会话数据</h2>
+          <p class="muted">导入或导出当前用户的游戏账号会话。导出文件包含登录凭据，请勿分享。</p>
+          <div class="settings-actions">
+            <button class="btn ghost" id="importSessionsBtn" type="button">导入</button>
+            <input id="sessionFile" type="file" accept=".json,application/json" hidden>
+            <a class="btn ghost" href="/api/settings/sessions/export" download="game-sessions.json">导出</a>
+          </div>
+        </section>
+        <form class="data-section settings-card" id="refreshSchedule">
+          <h2 class="section-title">定时更新时间</h2>
+          <p class="muted">服务运行时，每天按北京时间自动采集所有账号的数据。</p>
+          <div class="settings-actions">
+            <label for="refreshTime">每日</label>
+            <input type="time" id="refreshTime" required value="01:00" disabled>
+            <button class="btn primary" id="saveScheduleBtn" type="submit" disabled>保存</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
 
-    <section id="detailView" hidden>
-      <button class="btn ghost back-btn" id="backBtn" type="button">← 返回账号列表</button>
+  <dialog id="detailView" class="detail-drawer" aria-labelledby="detailTitle">
+    <div class="drawer-body">
+      <div class="drawer-heading">
+        <h2 id="detailTitle">账号详情</h2>
+        <button class="btn ghost small" id="closeDetailBtn" type="button" autofocus>关闭</button>
+      </div>
       <div id="detailHead"></div>
       <div class="tabs" id="detailTabs">
         <button class="tab active" data-tab="punish" type="button">处罚查询</button>
@@ -45,8 +97,8 @@
         <button class="tab" data-tab="cf" type="button">穿越火线安全分</button>
       </div>
       <div id="detailContent" class="detail-content"></div>
-    </section>
-  </main>
+    </div>
+  </dialog>
 
   <div id="qrModal" class="modal-mask" hidden>
     <div class="modal qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrTitle">

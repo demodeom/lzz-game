@@ -52,7 +52,7 @@
     const map = {
       idle: ['未登录', 'pill gray'],
       running: ['获取中…', 'pill amber'],
-      done: ['已评估', 'pill green'],
+      done: [],
       error: ['获取失败', 'pill red'],
       expired: ['需重新登录', 'pill red'],
     };
@@ -63,7 +63,7 @@
     const map = {
       idle: ['未登录', 'pill gray'],
       running: ['获取中…', 'pill amber'],
-      done: ['已获取', 'pill green'],
+      done: [],
       error: ['获取失败', 'pill red'],
       expired: ['需重新登录', 'pill red'],
     };
@@ -101,24 +101,24 @@
     const map = {
       idle: '未采集',
       running: '采集中…',
-      done: '已采集',
+      done: '',
       error: '采集失败',
     };
-    return map[account.collectStatus] || account.collectStatus || '未采集';
+    return map[account.collectStatus] ?? (account.collectStatus || '未采集');
   }
 
-  function avatarEl(account, size = '') {
+  function avatarEl(account) {
     if (account.avatar) {
-      const img = el('img', { class: `avatar ${size}`, src: account.avatar, alt: '', referrerPolicy: 'no-referrer' });
-      img.addEventListener('error', () => img.replaceWith(avatarFallback(account, size)));
+      const img = el('img', { class: 'avatar', src: account.avatar, alt: '', referrerPolicy: 'no-referrer' });
+      img.addEventListener('error', () => img.replaceWith(avatarFallback(account)));
       return img;
     }
-    return avatarFallback(account, size);
+    return avatarFallback(account);
   }
 
-  function avatarFallback(account, size = '') {
-    const label = (account.nickname || account.uid || PLATFORM_LABEL[account.platform] || '?').slice(0, 1);
-    return el('span', { class: `avatar fallback ${account.platform} ${size}`, text: label });
+  function avatarFallback(account) {
+    const label = (account.cfNickname || account.nickname || account.uid || PLATFORM_LABEL[account.platform] || '?').slice(0, 1);
+    return el('span', { class: `avatar fallback ${account.platform}`, text: label, 'aria-hidden': 'true' });
   }
 
   function platformBadge(platform) {
@@ -167,6 +167,8 @@
   const state = {
     accounts: [],
     accountsSig: '',
+    bulkRefresh: null,
+    accountSort: { key: null, direction: 'descending' },
     listTimer: null,
     view: 'list',
     detail: { id: null, tab: 'punish', data: null, sig: '', timer: null, loading: false },
@@ -198,7 +200,7 @@
   function scheduleListPoll() {
     clearTimeout(state.listTimer);
     if (document.hidden) return;
-    const delay = hasRunningAccount() ? 1500 : 5000;
+    const delay = state.bulkRefresh?.running || hasRunningAccount() ? 1500 : 5000;
     state.listTimer = setTimeout(async () => {
       await refreshAccounts().catch(() => {});
       scheduleListPoll();
@@ -206,12 +208,17 @@
   }
 
   async function refreshAccounts() {
-    const { accounts } = await api('/api/accounts');
+    const { accounts, refresh } = await api('/api/accounts');
+    if (state.bulkRefresh?.running && refresh && !refresh.running) {
+      toast(`刷新完成：${refresh.total - refresh.failed}/${refresh.total} 个账号成功${refresh.failed ? `，${refresh.failed} 个账号有采集问题` : ''}`);
+    }
+    state.bulkRefresh = refresh;
+    updateRefreshButton(accounts.length);
     const sig = JSON.stringify(accounts);
     if (sig === state.accountsSig) return;
     state.accounts = accounts;
     state.accountsSig = sig;
-    if (state.view === 'list') renderAccounts();
+    renderAccounts();
     if (state.view === 'detail') {
       const acc = accounts.find((a) => a.id === state.detail.id);
       if (acc) {
@@ -223,6 +230,8 @@
 
   function renderAccounts() {
     const wrap = $('#accounts');
+    const scrollLeft = $('.table-wrap', wrap)?.scrollLeft ?? 0;
+    const focusedSortKey = wrap.contains(document.activeElement) ? document.activeElement.dataset.sortKey : null;
     wrap.textContent = '';
 
     if (!state.accounts.length) {
@@ -247,9 +256,47 @@
       return;
     }
 
-    const grid = el('div', { class: 'account-grid' });
-    for (const account of state.accounts) grid.append(renderAccountCard(account));
-    wrap.append(grid);
+    const columns = [
+      ['账号'], ['状态'], ['处罚记录'], ['举报记录'],
+      ['腾讯游戏信用分', 'creditScore'], ['近 7 天信用分变化', 'creditChange7d'], ['穿越火线安全分', 'cfScore'], ['数据更新时间'], ['操作'],
+    ];
+    const { key, direction } = state.accountSort;
+    const accounts = key ? [...state.accounts].sort((a, b) => {
+      const left = a[key];
+      const right = b[key];
+      if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+      if (!Number.isFinite(right)) return -1;
+      return direction === 'ascending' ? left - right : right - left;
+    }) : state.accounts;
+    const tableWrap = el(
+      'div',
+      { class: 'table-wrap account-table-wrap', tabIndex: 0, role: 'region', 'aria-label': '账号列表' },
+      el(
+        'table',
+        { class: 'data-table account-table' },
+        el('thead', null, el('tr', null, columns.map(([text, sortKey]) => {
+          if (!sortKey) return el('th', { scope: 'col', text });
+          const active = key === sortKey;
+          return el(
+            'th',
+            { scope: 'col', 'aria-sort': active ? direction : null },
+            el(
+              'button',
+              { class: 'account-sort', type: 'button', dataset: { sortKey }, onclick: () => {
+                state.accountSort = { key: sortKey, direction: active && direction === 'descending' ? 'ascending' : 'descending' };
+                renderAccounts();
+              } },
+              text,
+              el('span', { 'aria-hidden': 'true', text: active ? (direction === 'ascending' ? '↑' : '↓') : '↕' })
+            )
+          );
+        }))),
+        el('tbody', null, accounts.map(renderAccountRow))
+      )
+    );
+    wrap.append(tableWrap);
+    tableWrap.scrollLeft = scrollLeft;
+    if (focusedSortKey) $(`[data-sort-key="${focusedSortKey}"]`, tableWrap)?.focus({ preventScroll: true });
   }
 
   function creditNeedsLogin(account) {
@@ -262,29 +309,19 @@
     const main = el(
       'div',
       { class: 'credit-main' },
-      el('span', { class: 'credit-label', text: '腾讯游戏信用' }),
-      el('strong', { class: `credit-score${hasScore ? '' : ' empty'}`, text: hasScore ? String(account.creditScore) : '—' }),
-      hasScore ? el('span', { class: 'credit-unit', text: '分' }) : null,
-      el('span', { class: `pill ${statusCls}`, text: statusText })
+      el('strong', { text: hasScore ? `${account.creditScore} 分` : '—' }),
+      statusText ? el('span', { class: statusCls, text: statusText }) : null
     );
 
     let sub;
-    if (hasScore) sub = `本次评估时间：${fmtCreditDate(account.creditMtime)}`;
-    else if (account.creditStatus === 'running') sub = '正在获取最新信用分与最近 15 天数据…';
-    else sub = account.creditError || (account.hasCreditSession ? '尚未获取信用分' : '尚未登录腾讯游戏信用');
+    if (!hasScore) {
+      if (account.creditStatus === 'running') sub = '正在获取最新信用分与最近 15 天数据…';
+      else sub = account.creditError || (account.hasCreditSession ? '尚未获取信用分' : '尚未登录腾讯游戏信用');
+    }
 
     let btn = null;
     if (creditNeedsLogin(account)) {
-      btn = el('button', {
-        class: 'btn primary small',
-        type: 'button',
-        text: account.hasCreditSession ? '重新登录信用分' : '登录腾讯游戏信用',
-        disabled: account.creditStatus === 'running',
-        onclick: (e) => {
-          e.stopPropagation();
-          openCreditQr(account.id);
-        },
-      });
+      btn = qrIconButton(account.hasCreditSession ? '重新扫码登录信用分' : '扫码登录腾讯游戏信用', () => openCreditQr(account.id), 'primary', account.creditStatus === 'running');
     } else if (account.hasCreditSession && !hasScore && account.creditStatus !== 'running') {
       btn = el('button', {
         class: 'btn ghost small',
@@ -296,9 +333,10 @@
 
     return el(
       'div',
-      { class: 'credit-strip' },
+      { class: 'account-cell-details' },
       main,
-      el('div', { class: 'credit-strip-foot' }, el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub }), btn)
+      sub ? el('div', { class: 'muted small-text', text: sub }) : null,
+      btn
     );
   }
 
@@ -312,113 +350,108 @@
     const main = el(
       'div',
       { class: 'credit-main' },
-      el('span', { class: 'credit-label cf-label', text: '穿越火线安全分' }),
-      el('strong', { class: `credit-score${hasScore ? '' : ' empty'}`, text: hasScore ? String(account.cfScore) : '—' }),
-      hasScore ? el('span', { class: 'credit-unit', text: '分' }) : null,
-      el('span', { class: `pill ${statusCls}`, text: statusText })
+      el('strong', { text: hasScore ? `${account.cfScore} 分` : '—' }),
+      statusText ? el('span', { class: statusCls, text: statusText }) : null
     );
 
     let sub;
-    if (hasScore) {
-      const who = [account.cfAreaName, account.cfNickname].filter(Boolean).join(' · ');
-      sub = who ? `${who}${account.cfCollectAt ? ` · 更新于 ${fmtDateTime(account.cfCollectAt)}` : ''}` : `更新于 ${fmtDateTime(account.cfCollectAt)}`;
-    } else if (account.cfStatus === 'running') sub = '正在获取最新安全分与安全分历史…';
-    else sub = account.cfError || (account.hasCfSession ? '尚未获取安全分' : '尚未登录穿越火线安全分');
+    if (!hasScore) {
+      if (account.cfStatus === 'running') sub = '正在获取最新安全分与安全分历史…';
+      else sub = account.cfError || (account.hasCfSession ? '尚未获取安全分' : '尚未登录穿越火线安全分');
+    }
 
     let btn = null;
     if (cfNeedsLogin(account)) {
-      btn = el('button', {
-        class: 'btn primary small',
-        type: 'button',
-        text: account.hasCfSession ? '重新登录安全分' : '登录穿越火线安全分',
-        disabled: account.cfStatus === 'running',
-        onclick: (e) => {
-          e.stopPropagation();
-          openCfQr(account.id);
-        },
-      });
-    } else if (account.hasCfSession && account.cfStatus !== 'running') {
-      btn = el('button', {
-        class: 'btn ghost small',
-        type: 'button',
-        text: '刷新安全分',
-        onclick: (e) => refreshCf(account.id, e),
-      });
+      btn = qrIconButton(account.hasCfSession ? '重新扫码登录安全分' : '扫码登录穿越火线安全分', () => openCfQr(account.id), 'primary', account.cfStatus === 'running');
     }
 
     return el(
       'div',
-      { class: 'credit-strip cf-strip' },
+      { class: 'account-cell-details' },
       main,
-      el('div', { class: 'credit-strip-foot' }, el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub }), btn)
+      sub ? el('div', { class: 'muted small-text', text: sub }) : null,
+      btn
     );
   }
 
-  function renderAccountCard(account) {
-    const actions = el('div', { class: 'card-actions' });
-    actions.append(
-      el('button', { class: 'btn primary small', type: 'button', text: '查看数据', onclick: () => openDetail(account.id) })
+  function accountActionIcon(path) {
+    return svgEl(
+      'svg',
+      { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+      svgEl('path', { d: path })
     );
-    actions.append(
-      el('button', {
-        class: 'btn ghost small',
-        type: 'button',
-        text: account.collectStatus === 'running' ? '采集中…' : '立即采集',
-        disabled: account.collectStatus === 'running',
-        onclick: (e) => collectNow(account.id, e),
-      })
-    );
-    actions.append(
-      el('button', { class: 'btn ghost small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) })
-    );
-    actions.append(
-      el('button', { class: 'btn danger-ghost small', type: 'button', text: '删除', onclick: () => removeAccount(account.id) })
-    );
+  }
 
-    const meta = el(
-      'div',
-      { class: 'card-meta' },
-      el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '账号' }), el('span', { text: account.uid || '—' })),
-      el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '登录时间' }), el('span', { text: fmtDateTime(account.lastLoginAt) })),
-      el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '最近采集' }), el('span', { text: fmtDateTime(account.lastCollectAt) })),
+  function qrIconButton(label, onclick, variant = 'ghost', disabled = false) {
+    return el(
+      'button',
+      { class: `btn ${variant} small icon-btn`, type: 'button', title: label, 'aria-label': label, disabled, onclick },
+      accountActionIcon('M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h2v2h-2z M21 13v4 M13 21h4 M21 21h.01')
+    );
+  }
+
+  function renderAccountRow(account) {
+    const change = account.creditChange7d;
+    const changeClass = change > 0 ? 'text-up' : change < 0 ? 'text-down' : '';
+    const updatedAt = [account.lastCollectAt, account.creditCollectAt, account.cfCollectAt].filter(Boolean).sort().at(-1);
+    const collecting = account.collectStatus === 'running';
+    const collectLabel = collecting ? '采集中…' : '立即采集';
+    const collectStatusText = collectText(account);
+    const actions = el('div', { class: 'account-actions' });
+    actions.append(
       el(
-        'div',
-        { class: 'meta-row' },
-        el('span', { class: 'meta-label', text: '采集状态' }),
-        el('span', { class: account.collectStatus === 'error' ? 'text-danger' : '', text: collectText(account) })
+        'button',
+        { class: 'btn ghost small icon-btn', type: 'button', title: collectLabel, 'aria-label': collectLabel, disabled: collecting, onclick: (e) => collectNow(account.id, e) },
+        accountActionIcon('M20 7v5h-5 M4 17v-5h5 M4.9 8a8 8 0 0 1 13.5-2L20 8 M4 16l1.6 2a8 8 0 0 0 13.5-2')
+      )
+    );
+    actions.append(
+      qrIconButton('重新扫码登录账号', () => relogin(account.id))
+    );
+    actions.append(
+      el(
+        'button',
+        { class: 'btn danger-ghost small icon-btn', type: 'button', title: '删除账号', 'aria-label': '删除账号', onclick: () => removeAccount(account.id) },
+        accountActionIcon('M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7')
       )
     );
 
-    if (account.lastError) {
-      meta.append(el('div', { class: 'card-error', text: account.lastError }));
-    }
-
-    const stats = el(
-      'div',
-      { class: 'card-stats' },
-      el('div', { class: 'stat' }, el('strong', { text: String(account.punishCount ?? 0) }), el('span', { text: '处罚记录' })),
-      el('div', { class: 'stat' }, el('strong', { text: String(account.reportCount ?? 0) }), el('span', { text: '举报记录' }))
-    );
-
     return el(
-      'article',
-      { class: `account-card ${account.status}` },
+      'tr',
+      { onclick: (event) => {
+        if (!event.target.closest('button, .account-row-actions') && !window.getSelection()?.toString()) {
+          openDetail(account.id);
+        }
+      } },
       el(
-        'div',
-        { class: 'card-head' },
-        avatarEl(account),
+        'th',
+        { scope: 'row' },
         el(
-          'div',
-          { class: 'card-title' },
-          el('div', { class: 'card-name', text: account.nickname || `${PLATFORM_LABEL[account.platform]} 账号` }),
-          el('div', { class: 'card-tags' }, platformBadge(account.platform), statusPill(account))
+          'button',
+          { class: 'account-identity', type: 'button', dataset: { accountId: account.id }, 'aria-haspopup': 'dialog', onclick: () => openDetail(account.id) },
+          avatarEl(account),
+          el(
+            'span',
+            null,
+            el('span', { text: account.cfNickname || account.nickname || `${PLATFORM_LABEL[account.platform]} 账号` }),
+            el('span', { class: 'card-tags' }, platformBadge(account.platform), el('span', { class: 'muted small-text', text: account.cfAreaName || account.uid || '—' }))
+          )
         )
       ),
-      creditSummaryEl(account),
-      cfSummaryEl(account),
-      stats,
-      meta,
-      actions
+      el(
+        'td',
+        { class: 'account-status' },
+        statusPill(account),
+        collectStatusText ? el('div', { class: account.collectStatus === 'error' ? 'text-danger' : 'muted', text: collectStatusText }) : null,
+        account.lastError ? el('div', { class: 'text-danger small-text', text: account.lastError }) : null
+      ),
+      cell(account.punishCount ?? 0),
+      cell(account.reportCount ?? 0),
+      el('td', null, creditSummaryEl(account)),
+      cell(change > 0 ? `+${change}` : change, changeClass),
+      el('td', null, cfSummaryEl(account)),
+      cell(fmtDateTime(updatedAt)),
+      el('td', { class: 'account-row-actions' }, actions)
     );
   }
 
@@ -432,14 +465,14 @@
     if (ev) ev.stopPropagation();
     try {
       const res = await api(`/api/accounts/${accountId}/collect`, { method: 'POST' });
-      toast('采集完成');
-      if (res.account && res.account.lastError) toast(`采集完成，但存在问题：${res.account.lastError}`);
-      await refreshAccounts().catch(() => {});
-      if (state.view === 'detail' && state.detail.id === accountId) await loadDetail();
+      const { account } = res;
+      const errors = [account.lastError, account.hasCreditSession && account.creditError, account.hasCfSession && account.cfError].filter(Boolean);
+      toast(errors.length ? `采集完成，但存在问题：${errors.join('；')}` : '采集完成');
     } catch (err) {
       toast(err.message || '采集失败');
+    } finally {
       await refreshAccounts().catch(() => {});
-      if (state.view === 'detail' && state.detail.id === accountId) await loadDetail();
+      if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
     }
   }
 
@@ -455,20 +488,7 @@
     if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
   }
 
-  async function refreshCf(accountId, ev) {
-    if (ev) ev.stopPropagation();
-    try {
-      await api(`/api/accounts/${accountId}/cf/collect`, { method: 'POST' });
-      toast('穿越火线安全分已更新');
-    } catch (err) {
-      toast(err.message || '获取穿越火线安全分失败');
-    }
-    await refreshAccounts().catch(() => {});
-    if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
-  }
-
-  async function relogin(accountId, ev) {
-    if (ev) ev.stopPropagation();
+  async function relogin(accountId) {
     await openReloginQr(accountId);
   }
 
@@ -479,7 +499,7 @@
       if (state.qr.open && state.qr.targetAccountId === accountId) closeQr();
       toast('已删除');
       await refreshAccounts().catch(() => {});
-      if (state.view === 'detail' && state.detail.id === accountId) backToList();
+      if (state.view === 'detail' && state.detail.id === accountId) closeDetail();
     } catch (err) {
       toast(err.message || '删除失败');
     }
@@ -1024,20 +1044,24 @@
     if (ev.target === qrModal) closeQr();
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && state.qr.open) closeQr();
+    if (ev.key === 'Escape' && state.qr.open) {
+      ev.preventDefault();
+      closeQr();
+    }
   });
 
   /* ---------------------------- 详情 ---------------------------- */
 
+  const detailDrawer = $('#detailView');
+
   function openDetail(accountId) {
     state.view = 'detail';
-    state.detail.id = accountId;
-    state.detail.tab = 'punish';
-    state.detail.data = null;
-    state.detail.sig = '';
-    state.detail.account = state.accounts.find((a) => a.id === accountId) || null;
-    $('#listView').hidden = true;
-    $('#detailView').hidden = false;
+    state.detail = {
+      id: accountId, tab: 'punish', data: null, sig: '', timer: null, loading: false,
+      account: state.accounts.find((a) => a.id === accountId) || null,
+    };
+    detailDrawer.append(qrModal, $('#toast'));
+    detailDrawer.showModal();
     updateTabs();
     $('#detailHead').textContent = '';
     $('#detailContent').textContent = '';
@@ -1046,31 +1070,36 @@
     scheduleDetailPoll();
   }
 
-  function backToList() {
+  function closeDetail() {
+    const accountId = state.detail.id;
     state.view = 'list';
     state.detail.id = null;
     clearTimeout(state.detail.timer);
-    $('#detailView').hidden = true;
-    $('#listView').hidden = false;
-    renderAccounts();
+    if (state.qr.open) closeQr();
+    document.body.append(qrModal, $('#toast'));
+    detailDrawer.close();
+    const trigger = [...document.querySelectorAll('.account-identity')].find((button) => button.dataset.accountId === String(accountId));
+    (trigger || $('#addBtn')).focus({ preventScroll: true });
   }
 
   function scheduleDetailPoll() {
     clearTimeout(state.detail.timer);
-    if (state.view !== 'detail' || !state.detail.id) return;
-    state.detail.timer = setTimeout(async () => {
-      if (state.view === 'detail' && !document.hidden) await loadDetail().catch(() => {});
-      scheduleDetailPoll();
+    const detail = state.detail;
+    if (!detail.id) return;
+    detail.timer = setTimeout(async () => {
+      if (!document.hidden) await loadDetail().catch(() => {});
+      if (state.detail === detail) scheduleDetailPoll();
     }, 2500);
   }
 
   async function loadDetail() {
-    const id = state.detail.id;
-    if (!id || state.detail.loading) return;
-    state.detail.loading = true;
+    const detail = state.detail;
+    const id = detail.id;
+    if (!id || detail.loading) return;
+    detail.loading = true;
     try {
       const data = await api(`/api/accounts/${id}/data`);
-      if (state.detail.id !== id) return;
+      if (state.detail !== detail || detail.id !== id) return;
       state.detail.account = data.account;
       const sig = JSON.stringify(data);
       if (sig !== state.detail.sig) {
@@ -1080,12 +1109,12 @@
         renderDetailContent();
       }
     } catch (err) {
-      if (err.status === 404) {
+      if (state.detail === detail && detail.id === id && err.status === 404) {
         toast('账号不存在或已删除');
-        backToList();
+        closeDetail();
       }
     } finally {
-      state.detail.loading = false;
+      detail.loading = false;
     }
   }
 
@@ -1103,39 +1132,32 @@
     });
   });
 
-  $('#backBtn').addEventListener('click', backToList);
+  $('#closeDetailBtn').addEventListener('click', closeDetail);
+  detailDrawer.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeDetail();
+  });
+  detailDrawer.addEventListener('click', (event) => {
+    if (event.target === detailDrawer) closeDetail();
+  });
 
   function renderDetailHeader() {
     const account = state.detail.account;
     const head = $('#detailHead');
     if (!account) return;
     head.textContent = '';
+    const name = account.cfNickname || account.nickname || `${PLATFORM_LABEL[account.platform]} 账号`;
+    const subtitle = account.cfAreaName || (account.uid !== name ? account.uid : null);
 
     const actions = el('div', { class: 'detail-actions' });
     if (creditNeedsLogin(account)) {
       actions.append(
-        el('button', {
-          class: 'btn ghost small',
-          type: 'button',
-          text: account.hasCreditSession ? '重新登录信用分' : '登录信用分',
-          onclick: (e) => {
-            e.stopPropagation();
-            openCreditQr(account.id);
-          },
-        })
+        qrIconButton(account.hasCreditSession ? '重新扫码登录信用分' : '扫码登录腾讯游戏信用', () => openCreditQr(account.id))
       );
     }
     if (cfNeedsLogin(account)) {
       actions.append(
-        el('button', {
-          class: 'btn ghost small',
-          type: 'button',
-          text: account.hasCfSession ? '重新登录安全分' : '登录安全分',
-          onclick: (e) => {
-            e.stopPropagation();
-            openCfQr(account.id);
-          },
-        })
+        qrIconButton(account.hasCfSession ? '重新扫码登录安全分' : '扫码登录穿越火线安全分', () => openCfQr(account.id))
       );
     }
     actions.append(
@@ -1147,43 +1169,24 @@
         onclick: (e) => collectNow(account.id, e),
       })
     );
-    actions.append(el('button', { class: 'btn ghost small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) }));
+    actions.append(qrIconButton('重新扫码登录账号', () => relogin(account.id)));
     actions.append(el('button', { class: 'btn danger-ghost small', type: 'button', text: '删除', onclick: () => removeAccount(account.id) }));
 
     head.append(
       el(
         'div',
         { class: 'detail-head-card' },
-        avatarEl(account, 'large'),
+        avatarEl(account),
         el(
           'div',
           { class: 'detail-title' },
-          el('div', { class: 'detail-name', text: account.nickname || `${PLATFORM_LABEL[account.platform]} 账号` }),
+          el('div', { class: 'detail-name', text: name }),
           el(
             'div',
             { class: 'card-tags' },
             platformBadge(account.platform),
             statusPill(account),
-            el('span', { class: 'muted small-text', text: account.uid ? `ID：${account.uid}` : '' })
-          ),
-          el(
-            'div',
-            { class: 'detail-meta' },
-            el('span', { text: `登录时间：${fmtDateTime(account.lastLoginAt)}` }),
-            el('span', { text: `最近采集：${fmtDateTime(account.lastCollectAt)}` }),
-            el('span', { text: `处罚 ${account.punishCount ?? 0} 条 · 举报 ${account.reportCount ?? 0} 条` }),
-            el('span', {
-              text:
-                account.creditScore !== null && account.creditScore !== undefined
-                  ? `信用分 ${account.creditScore} · 评估时间 ${fmtCreditDate(account.creditMtime)}`
-                  : '信用分 未获取',
-            }),
-            el('span', {
-              text:
-                account.cfScore !== null && account.cfScore !== undefined
-                  ? `穿越火线安全分 ${account.cfScore}${account.cfAreaName ? ` · ${account.cfAreaName}` : ''}`
-                  : '穿越火线安全分 未获取',
-            })
+            subtitle ? el('span', { class: 'muted small-text', text: subtitle }) : null
           )
         ),
         actions
@@ -1206,6 +1209,11 @@
     const account = state.detail.account;
     const data = state.detail.data;
     if (!account || !data) return;
+    const tab = state.detail.tab;
+    const scrollPositions = new Map([...wrap.querySelectorAll('.record-scroll')].map((region) => [
+      region.getAttribute('aria-label'),
+      [region.scrollTop, $('.table-wrap', region)?.scrollLeft ?? 0],
+    ]));
     wrap.textContent = '';
 
     if (account.collectStatus === 'running') {
@@ -1217,7 +1225,7 @@
             'div',
             {},
             el('strong', { text: '正在后台采集数据' }),
-            el('div', { text: '处罚查询与举报查询数据会在采集完成后自动刷新显示。' })
+            el('div', { text: '处罚、举报、游戏信用和安全分数据会在采集后自动刷新。' })
           )
         )
       );
@@ -1229,20 +1237,37 @@
         { class: `banner ${account.status === 'expired' ? 'danger' : 'warn'}` },
         el('div', {}, el('strong', { text: account.status === 'expired' ? '会话已失效' : '采集出现问题' }), el('div', { text: account.lastError || '请重新扫码登录后再采集' })),
         account.status === 'expired'
-          ? el('button', { class: 'btn primary small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) })
+          ? qrIconButton('重新扫码登录账号', () => relogin(account.id), 'primary')
           : el('button', { class: 'btn ghost small', type: 'button', text: '立即重试', onclick: (e) => collectNow(account.id, e) })
       );
       wrap.append(banner);
     }
 
-    if (state.detail.tab === 'punish') renderPunish(wrap, data.punish);
-    else if (state.detail.tab === 'report') renderReport(wrap, data.report);
-    else if (state.detail.tab === 'cf') renderCf(wrap, data.cf, account);
+    if (tab === 'punish') renderPunish(wrap, data.punish);
+    else if (tab === 'report') renderReport(wrap, data.report);
+    else if (tab === 'cf') renderCf(wrap, data.cf, account);
     else renderCredit(wrap, data.credit, account);
+    wrap.querySelectorAll('.record-scroll').forEach((region) => {
+      const position = scrollPositions.get(region.getAttribute('aria-label'));
+      if (!position) return;
+      const [top, left] = position;
+      region.scrollTop = top;
+      const table = $('.table-wrap', region);
+      if (table) table.scrollLeft = left;
+    });
   }
 
   function cell(text, cls) {
     return el('td', { class: cls || '', text: text === undefined || text === null || text === '' ? '—' : String(text) });
+  }
+
+  function recordSection(title, count, ...content) {
+    return el(
+      'section',
+      { class: 'data-section record-section' },
+      el('h3', { class: 'section-title' }, title, el('span', { class: 'count', text: String(count) })),
+      count ? el('div', { class: 'record-scroll', tabIndex: 0, role: 'region', 'aria-label': title }, content) : content[0]
+    );
   }
 
   function renderPunish(wrap, punish) {
@@ -1259,18 +1284,12 @@
     const hasExtend = active.some((it) => it && it.extend && (it.extend.scene_punish_remain !== undefined || it.extend.scene_punish_num !== undefined));
 
     wrap.append(
-      el(
-        'section',
-        { class: 'data-section' },
-        el('h3', { class: 'section-title' }, '生效中处罚', el('span', { class: 'count', text: String(active.length) })),
+      recordSection(
+        '生效中处罚', active.length,
         active.length ? punishTable(active, hasExtend, true) : el('p', { class: 'muted empty-line', text: '当前没有生效中的处罚。' })
-      )
-    );
-    wrap.append(
-      el(
-        'section',
-        { class: 'data-section' },
-        el('h3', { class: 'section-title' }, '历史处罚', el('span', { class: 'count', text: String(history.length) })),
+      ),
+      recordSection(
+        '历史处罚', history.length,
         history.length ? punishTable(history, false, false) : el('p', { class: 'muted empty-line', text: '没有历史处罚记录。' })
       )
     );
@@ -1311,12 +1330,6 @@
     );
   }
 
-  function reportResult(result) {
-    if (result === '有罪') return ['已处罚', 'pill red'];
-    if (result === '无罪') return ['监控中', 'pill blue'];
-    return ['已受理', 'pill gray'];
-  }
-
   function renderReport(wrap, report) {
     if (!report) {
       if (state.detail.account && state.detail.account.collectStatus === 'running') {
@@ -1326,29 +1339,45 @@
       }
       return;
     }
-    const items = Array.isArray(report.items) ? report.items : [];
+    const reports = Array.isArray(report.items) ? report.items : [];
+    const punished = reports.filter((item) => item.result === '有罪');
+    const successRate = reports.length ? new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 }).format(punished.length / reports.length) : '—';
+    const stats = [['举报次数', reports.length], ['成功次数', punished.length], ['成功概率', successRate]];
+    wrap.append(
+      el('dl', { class: 'data-section report-stats', 'aria-label': '举报统计' }, stats.map(([label, value]) =>
+        el('div', null, el('dt', { text: label }), el('dd', { text: String(value) }))
+      ))
+    );
+
+    const seen = new Set();
+    const items = punished
+      .sort((a, b) => (Number(b.report_stmp) || 0) - (Number(a.report_stmp) || 0))
+      .filter((item) => {
+        const name = String(item.role_name ?? '').trim();
+        if (!name) return true;
+        if (seen.has(name)) return false;
+        seen.add(name);
+        return true;
+      });
     if (!items.length) {
-      wrap.append(el('p', { class: 'muted empty-line', text: '没有举报记录。' }));
+      wrap.append(el('p', { class: 'muted empty-line', text: '没有已处罚的举报记录。' }));
       wrap.append(el('p', { class: 'fetched-at', text: `数据采集时间：${fmtDateTime(report.fetchedAt)}` }));
       return;
     }
-    const rows = items.map((it) => {
-      const [label, cls] = reportResult(it.result);
-      return el(
+    const rows = items.map((it) =>
+      el(
         'tr',
         null,
         cell(it.game_name || (it.game_id ? `游戏 ${it.game_id}` : '—')),
         cell(fmtTimestamp(it.report_stmp)),
         cell(it.role_name),
-        el('td', null, el('span', { class: cls, text: label })),
+        el('td', null, el('span', { class: 'pill red', text: '已处罚' })),
         cell(typeof it.rank === 'number' && it.rank > 0 ? `${it.rank} 星` : '—')
-      );
-    });
+      )
+    );
     wrap.append(
-      el(
-        'section',
-        { class: 'data-section' },
-        el('h3', { class: 'section-title' }, '举报记录', el('span', { class: 'count', text: String(items.length) })),
+      recordSection(
+        '举报记录', items.length,
         el(
           'div',
           { class: 'table-wrap' },
@@ -1453,14 +1482,13 @@
         'table',
         { class: 'data-table compact' },
         el('thead', null, el('tr', null, ['日期', '信用分', '较前一日'].map((c) => el('th', { text: c })))),
-        el('tbody', null, rows)
+        el('tbody', null, rows.reverse())
       )
     );
   }
 
   function renderCredit(wrap, credit, account) {
     const status = account.creditStatus || 'idle';
-    const hasSession = !!account.hasCreditSession;
 
     if (status === 'running' && !credit) {
       wrap.append(
@@ -1468,38 +1496,16 @@
       );
     }
 
-    const actions = el('div', { class: 'credit-actions' });
-    if (hasSession) {
-      actions.append(
-        el('button', {
-          class: 'btn ghost small',
-          type: 'button',
-          text: status === 'running' ? '获取中…' : '刷新信用分',
-          disabled: status === 'running',
-          onclick: (e) => refreshCredit(account.id, e),
-        })
-      );
-    }
-    actions.append(
-      el('button', {
-        class: 'btn primary small',
-        type: 'button',
-        text: hasSession ? '重新扫码登录信用分' : '扫码登录腾讯游戏信用',
-        onclick: (e) => {
-          e.stopPropagation();
-          openCreditQr(account.id);
-        },
-      })
-    );
-
     if (!credit) {
       const desc =
         status === 'error' || status === 'expired'
           ? account.creditError || '获取信用分失败'
           : status === 'running'
             ? '请稍候，信用分与最近 15 天数据获取完成后会自动展示。'
-            : '请扫码登录腾讯游戏信用，登录成功后将展示最新信用分、本次评估时间与最近 15 天信用分变化。';
-      wrap.append(el('div', { class: 'empty small' }, el('h3', { text: '暂无腾讯游戏信用数据' }), el('p', { class: 'muted', text: desc }), el('div', { class: 'empty-actions' }, actions)));
+            : account.hasCreditSession
+              ? '点击上方「立即采集」获取腾讯游戏信用数据。'
+              : '请使用账号标题区的二维码按钮登录腾讯游戏信用。';
+      wrap.append(emptyBlock('暂无腾讯游戏信用数据', desc));
       return;
     }
 
@@ -1513,16 +1519,7 @@
             {},
             el('strong', { text: status === 'expired' ? '腾讯游戏信用会话已失效' : '信用分数据获取存在问题' }),
             el('div', { text: account.creditError })
-          ),
-          el('button', {
-            class: 'btn ghost small',
-            type: 'button',
-            text: '重新扫码登录信用分',
-            onclick: (e) => {
-              e.stopPropagation();
-              openCreditQr(account.id);
-            },
-          })
+          )
         )
       );
     }
@@ -1540,28 +1537,21 @@
             { class: 'credit-hero-score' },
             el('strong', { text: credit.score !== null && credit.score !== undefined ? String(credit.score) : '—' }),
             el('span', { text: '分' })
-          ),
-          el('div', {
-            class: 'credit-hero-time',
-            text: `本次评估时间：${credit.mtime ? fmtCreditDate(credit.mtime) : '—'}`,
-          })
+          )
         ),
-        actions
+        el('div', {
+          class: 'credit-hero-time',
+          text: `本次评估时间：${credit.mtime ? fmtCreditDate(credit.mtime) : '—'}`,
+        })
       )
     );
 
     const history = Array.isArray(credit.history) ? credit.history : [];
-    const section = el('section', { class: 'data-section' });
-    section.append(
-      el('h3', { class: 'section-title' }, '最近 15 天信用分变化', el('span', { class: 'count', text: String(history.length) }))
+    wrap.append(
+      history.length
+        ? recordSection('最近 15 天信用分变化', history.length, historyChart(history), historyTable(history))
+        : recordSection('最近 15 天信用分变化', 0, el('p', { class: 'muted empty-line', text: credit.historyError || '暂无最近 15 天信用分数据。' }))
     );
-    if (!history.length) {
-      section.append(el('p', { class: 'muted empty-line', text: credit.historyError || '暂无最近 15 天信用分数据。' }));
-    } else {
-      section.append(historyChart(history));
-      section.append(historyTable(history));
-    }
-    wrap.append(section);
     wrap.append(el('p', { class: 'fetched-at', text: `信用分数据获取时间：${fmtDateTime(credit.fetchedAt)}` }));
   }
 
@@ -1599,7 +1589,6 @@
 
   function renderCf(wrap, cf, account) {
     const status = account.cfStatus || 'idle';
-    const hasSession = !!account.hasCfSession;
 
     if (status === 'running' && !cf) {
       wrap.append(
@@ -1607,46 +1596,16 @@
       );
     }
 
-    const actions = el('div', { class: 'credit-actions' });
-    if (hasSession) {
-      actions.append(
-        el('button', {
-          class: 'btn ghost small',
-          type: 'button',
-          text: status === 'running' ? '获取中…' : '刷新安全分',
-          disabled: status === 'running',
-          onclick: (e) => refreshCf(account.id, e),
-        })
-      );
-    }
-    actions.append(
-      el('button', {
-        class: 'btn primary small',
-        type: 'button',
-        text: hasSession ? '重新扫码登录安全分' : '扫码登录穿越火线安全分',
-        onclick: (e) => {
-          e.stopPropagation();
-          openCfQr(account.id);
-        },
-      })
-    );
-
     if (!cf) {
       const desc =
         status === 'error' || status === 'expired'
           ? account.cfError || '获取穿越火线安全分失败'
           : status === 'running'
             ? '请稍候，安全分与历史数据获取完成后会自动展示。'
-            : '请扫码登录穿越火线安全分，登录成功后将展示当前最新安全分、绑定大区/角色与安全分历史。';
-      wrap.append(
-        el(
-          'div',
-          { class: 'empty small' },
-          el('h3', { text: '暂无穿越火线安全分数据' }),
-          el('p', { class: 'muted', text: desc }),
-          el('div', { class: 'empty-actions' }, actions)
-        )
-      );
+            : account.hasCfSession
+              ? '点击上方「立即采集」获取穿越火线安全分数据。'
+              : '请使用账号标题区的二维码按钮登录穿越火线安全分。';
+      wrap.append(emptyBlock('暂无穿越火线安全分数据', desc));
       return;
     }
 
@@ -1660,22 +1619,11 @@
             {},
             el('strong', { text: status === 'expired' ? '穿越火线安全分会话已失效' : '安全分数据获取存在问题' }),
             el('div', { text: account.cfError })
-          ),
-          el('button', {
-            class: 'btn ghost small',
-            type: 'button',
-            text: '重新扫码登录安全分',
-            onclick: (e) => {
-              e.stopPropagation();
-              openCfQr(account.id);
-            },
-          })
+          )
         )
       );
     }
 
-    const area = cf.areaName || account.cfAreaName || '—';
-    const role = cf.nickname || account.cfNickname || '—';
     const scoreText = cf.score !== null && cf.score !== undefined ? String(cf.score) : account.cfScore != null ? String(account.cfScore) : '—';
     wrap.append(
       el(
@@ -1690,35 +1638,123 @@
             { class: 'credit-hero-score' },
             el('strong', { text: scoreText }),
             el('span', { text: '分' })
-          ),
-          el('div', { class: 'credit-hero-time', text: `绑定大区/角色：${area} · ${role}` }),
-          el('div', {
-            class: 'credit-hero-time cf-time-sub',
-            text: `${cf.day || '今日'} 当前角色累计对局时长：${cf.sumTime !== '' && cf.sumTime !== undefined && cf.sumTime !== null ? cf.sumTime : '—'} · 昨日累计对局时长：${cf.lastSumTime !== '' && cf.lastSumTime !== undefined && cf.lastSumTime !== null ? cf.lastSumTime : '—'}`,
-          })
+          )
         ),
-        actions
+        el('div', {
+          class: 'credit-hero-time cf-time-sub',
+          text: `${cf.day || '今日'} 当前角色累计对局时长：${cf.sumTime !== '' && cf.sumTime !== undefined && cf.sumTime !== null ? cf.sumTime : '—'} · 昨日累计对局时长：${cf.lastSumTime !== '' && cf.lastSumTime !== undefined && cf.lastSumTime !== null ? cf.lastSumTime : '—'}`,
+        })
       )
     );
 
     const history = Array.isArray(cf.history) ? cf.history : [];
-    // 接口返回按日期从新到旧，图表按时间升序展示
-    const ascending = [...history].reverse();
-    const section = el('section', { class: 'data-section' });
-    section.append(
-      el('h3', { class: 'section-title' }, '安全分历史', el('span', { class: 'count', text: String(history.length) }))
+    wrap.append(
+      history.length
+        ? recordSection(
+          '安全分历史', history.length,
+          historyChart([...history].reverse(), { ariaLabel: '穿越火线安全分历史变化曲线', extraClass: 'cf-chart' }),
+          cfHistoryTable(history)
+        )
+        : recordSection('安全分历史', 0, el('p', { class: 'muted empty-line', text: '暂无穿越火线安全分历史记录。' }))
     );
-    if (!history.length) {
-      section.append(el('p', { class: 'muted empty-line', text: '暂无穿越火线安全分历史记录。' }));
-    } else {
-      section.append(historyChart(ascending, { ariaLabel: '穿越火线安全分历史变化曲线', extraClass: 'cf-chart' }));
-      section.append(cfHistoryTable(ascending));
-    }
-    wrap.append(section);
     wrap.append(el('p', { class: 'fetched-at', text: `安全分数据获取时间：${fmtDateTime(cf.fetchedAt)}` }));
   }
 
   /* ---------------------------- 顶栏与启动 ---------------------------- */
+
+  const refreshAllBtn = $('#refreshAllBtn');
+  let startingRefresh = false;
+  function updateRefreshButton(accountCount = state.accounts.length) {
+    const job = state.bulkRefresh;
+    refreshAllBtn.disabled = startingRefresh || !!job?.running || !accountCount;
+    $('span', refreshAllBtn).textContent = job?.running ? `刷新中 ${job.completed}/${job.total}` : '一键刷新';
+  }
+
+  refreshAllBtn.addEventListener('click', async () => {
+    startingRefresh = true;
+    updateRefreshButton();
+    try {
+      const { refresh } = await api('/api/accounts/refresh-all', { method: 'POST' });
+      state.bulkRefresh = refresh;
+      if (!refresh.running) toast('没有需要刷新的账号');
+      scheduleListPoll();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      startingRefresh = false;
+      updateRefreshButton();
+    }
+  });
+  updateRefreshButton();
+
+  const consoleLink = $('.console-nav a');
+  const settingsBtn = $('#settingsBtn');
+  const refreshTime = $('#refreshTime');
+  const saveScheduleBtn = $('#saveScheduleBtn');
+  function showSettings(show) {
+    $('#settingsView').hidden = !show;
+    $('#listView').hidden = show;
+    (show ? consoleLink : settingsBtn).removeAttribute('aria-current');
+    (show ? settingsBtn : consoleLink).setAttribute('aria-current', 'page');
+  }
+
+  consoleLink.addEventListener('click', (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showSettings(false);
+  });
+
+  settingsBtn.addEventListener('click', async () => {
+    if (!$('#settingsView').hidden) return;
+    showSettings(true);
+    refreshTime.disabled = true;
+    saveScheduleBtn.disabled = true;
+    try {
+      const settings = await api('/api/settings');
+      refreshTime.value = settings.refreshTime;
+      refreshTime.disabled = false;
+      saveScheduleBtn.disabled = false;
+    } catch (err) {
+      toast(err.message);
+      showSettings(false);
+    }
+  });
+
+  $('#refreshSchedule').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    saveScheduleBtn.disabled = true;
+    try {
+      await api('/api/settings', { method: 'PUT', body: { refreshTime: refreshTime.value } });
+      toast('定时更新时间已保存');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      saveScheduleBtn.disabled = false;
+    }
+  });
+
+  const importBtn = $('#importSessionsBtn');
+  const sessionFile = $('#sessionFile');
+  importBtn.addEventListener('click', () => sessionFile.click());
+  sessionFile.addEventListener('change', async () => {
+    const file = sessionFile.files[0];
+    sessionFile.value = '';
+    if (!file) return;
+    importBtn.disabled = true;
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error('会话文件不能超过 10 MB');
+      let archive;
+      try { archive = JSON.parse(await file.text()); } catch { throw new Error('请选择有效的会话 JSON 文件'); }
+      if (!confirm('导入将替换同一平台、同一账号的会话，是否继续？')) return;
+      const { imported } = await api('/api/settings/sessions/import', { method: 'POST', body: archive });
+      toast(`已导入 ${imported} 个账号的会话`);
+      await refreshAccounts().catch(() => {});
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      importBtn.disabled = false;
+    }
+  });
 
   $('#addBtn').addEventListener('click', () => addAccount());
 
