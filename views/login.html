@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 游戏安全数据控制台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="auth-body">
+  <div class="auth-wrap">
+    <div class="auth-brand">
+      <div class="logo-mark">安</div>
+      <div>
+        <h1>游戏安全数据控制台</h1>
+        <p>QQ / 微信扫码授权 · 处罚与举报数据自动采集</p>
+      </div>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab active" data-tab="login" type="button">登录</button>
+        <button class="auth-tab" data-tab="register" type="button">注册</button>
+      </div>
+
+      <form id="loginForm" class="auth-form" novalidate>
+        <label class="field">
+          <span>账号</span>
+          <input name="username" autocomplete="username" placeholder="请输入账号" maxlength="32" required>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input name="password" type="password" autocomplete="current-password" placeholder="请输入密码" maxlength="72" required>
+        </label>
+        <p class="form-error" id="loginError" hidden></p>
+        <button type="submit" class="btn primary block">登 录</button>
+      </form>
+
+      <form id="registerForm" class="auth-form" novalidate hidden>
+        <label class="field">
+          <span>账号</span>
+          <input name="username" autocomplete="username" placeholder="3-32 位字母、数字、下划线或中文" maxlength="32" required>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input name="password" type="password" autocomplete="new-password" placeholder="6-72 位密码" maxlength="72" required>
+        </label>
+        <label class="field">
+          <span>确认密码</span>
+          <input name="confirm" type="password" autocomplete="new-password" placeholder="再次输入密码" maxlength="72" required>
+        </label>
+        <p class="form-error" id="registerError" hidden></p>
+        <button type="submit" class="btn primary block">注册并登录</button>
+      </form>
+    </div>
+
+    <p class="auth-foot">游戏账号会话仅保存在本服务本地，不会展示给其他用户</p>
+  </div>
+  <script src="/login.js"></script>
+</body>
+</html>

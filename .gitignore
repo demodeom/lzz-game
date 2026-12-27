@@ -15,7 +15,8 @@ dist/
 build/
 *.log
 
-# 数据库本地文件
+# 数据库与运行时数据（包含数据库、游戏账号会话 cookie、采集结果）
+data/
 *.sqlite
 *.sqlite3
 *.db

@@ -39,9 +39,10 @@
 
 ### 1. 二维码获取（纯 HTTP，已验证）
 
-- **QQ**：`GET https://xui.ptlogin2.qq.com/ssl/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=<随机>&daid=383&pt_3rd_aid=101944512&u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump`
-  - 响应即二维码 PNG，响应头 `Set-Cookie: qrsig=...`
-  - 轮询：`GET https://xui.ptlogin2.qq.com/ssl/ptqrlogin?...&ptqrtoken=hash33(qrsig)...`（携带 `qrsig` cookie），返回 `ptuiCB('66'|'67'|'65'|'0', ..., url, ...)`，`'0'` 时 url 中含一次性 code
+- **QQ**：先 `GET https://xui.ptlogin2.qq.com/cgi-bin/xlogin?...&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&pt_3rd_aid=101944512` 拿 `pt_login_sig` 等 cookie
+  - 二维码：`GET https://xui.ptlogin2.qq.com/ssl/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=<随机>&daid=383&pt_3rd_aid=101944512&u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump`，响应即二维码 PNG，响应头 `Set-Cookie: qrsig=...`
+  - 轮询：`GET https://xui.ptlogin2.qq.com/ssl/ptqrlogin?...&ptqrtoken=hash33(qrsig)&login_sig=<pt_login_sig>...`（携带 `qrsig` cookie），返回 `ptuiCB('66'|'67'|'65'|'0', ..., url, ...)`；`'0'` 时 url 为 `check_sig` 地址（含 `ptsigx`）
+  - 完成授权：跟随 `check_sig`（种下 `p_uin`/`p_skey` 等 cookie，跳到 `https://graph.qq.com/oauth2.0/login_jump`）后，用 `p_skey` 计算 `g_tk = hash33(p_skey, 5381)`，`POST https://graph.qq.com/oauth2.0/authorize`（表单字段：`response_type=code&client_id=101944512&redirect_uri=...&scope=all&state=qqconnect_2&switch=&from_ptlogin=1&src=1&update_auth=1&openapi=1010&g_tk=...&auth_time=<ms>&ui=<uuid>`），成功返回 302 到 `redirect_uri?...&code=<code>`（未带完整表单的 GET 只会 302 回 `oauth2.0/show` 登录页，拿不到 code）
 - **微信**：`GET https://open.weixin.qq.com/connect/qrconnect?appid=wxc24cbd6a6458e207&scope=snsapi_login&redirect_uri=<gamesafe 回调>&state=wxlogin_1&login_type=jssdk&self_redirect=true&styletype=&sizetype=&bgcolor=&rst=&style=black`
   - 页面 HTML 中提取 `uuid`，二维码图：`GET https://open.weixin.qq.com/connect/qrcode/<uuid>`
   - 轮询：`GET https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=<uuid>`，返回 `window.wx_errcode=408|404|405;window.wx_code='...'`，`405` 时 `wx_code` 即一次性 code

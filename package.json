@@ -1,0 +1,17 @@
+{
+  "name": "lzz-game",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "游戏安全数据控制台：账号注册登录、QQ/微信扫码登录（纯 HTTP）、处罚/举报数据自动采集",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
