@@ -42,6 +42,7 @@
         <button class="tab active" data-tab="punish" type="button">处罚查询</button>
         <button class="tab" data-tab="report" type="button">举报查询</button>
         <button class="tab" data-tab="credit" type="button">腾讯游戏信用</button>
+        <button class="tab" data-tab="cf" type="button">穿越火线安全分</button>
       </div>
       <div id="detailContent" class="detail-content"></div>
     </section>
@@ -74,12 +75,12 @@
         <button class="btn primary" id="qrRetryBtn" type="button" hidden>重新获取二维码</button>
       </div>
       <div class="qr-result" id="qrResult" hidden>
-        <div class="qr-result-badge">腾讯游戏信用</div>
+        <div class="qr-result-badge" id="qrResultBadge">腾讯游戏信用</div>
         <div class="qr-result-score">
           <strong id="qrResultScore">—</strong>
           <span>分</span>
         </div>
-        <div class="qr-result-time">本次评估时间：<span id="qrResultTime">—</span></div>
+        <div class="qr-result-time"><span id="qrResultTimeLabel">本次评估时间：</span><span id="qrResultTime">—</span></div>
         <div class="qr-result-history" id="qrResultHistory"></div>
         <div class="qr-result-error" id="qrResultError" hidden></div>
         <button class="btn primary" id="qrDoneBtn" type="button">完成</button>

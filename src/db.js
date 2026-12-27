@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS accounts (
   credit_collect_at TEXT,
   credit_error TEXT,
   credit_session_file TEXT,
+  cf_status TEXT NOT NULL DEFAULT 'idle',
+  cf_score INTEGER,
+  cf_collect_at TEXT,
+  cf_error TEXT,
+  cf_session_file TEXT,
+  cf_nickname TEXT,
+  cf_area_name TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -63,7 +70,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
 `);
 
-// 兼容旧数据库：补充腾讯游戏信用相关字段
+// 兼容旧数据库：补充腾讯游戏信用、穿越火线安全分相关字段
 const accountColumns = new Set(db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name));
 for (const [name, definition] of [
   ['credit_status', "TEXT NOT NULL DEFAULT 'idle'"],
@@ -72,6 +79,13 @@ for (const [name, definition] of [
   ['credit_collect_at', 'TEXT'],
   ['credit_error', 'TEXT'],
   ['credit_session_file', 'TEXT'],
+  ['cf_status', "TEXT NOT NULL DEFAULT 'idle'"],
+  ['cf_score', 'INTEGER'],
+  ['cf_collect_at', 'TEXT'],
+  ['cf_error', 'TEXT'],
+  ['cf_session_file', 'TEXT'],
+  ['cf_nickname', 'TEXT'],
+  ['cf_area_name', 'TEXT'],
 ]) {
   if (!accountColumns.has(name)) db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${definition}`);
 }

@@ -21,6 +21,7 @@
 | R9 | 两阶段扫码登录 | 添加账号时先扫码登录腾讯游戏安全中心，成功后再扫码登录腾讯游戏信用 |
 | R10 | 最新信用分与评估时间 | 信用分登录成功后展示最新信用分与「本次评估时间」，并记录到本地 |
 | R11 | 近 15 天信用分数据 | 通过信用分接口拉取最近 15 天信用分数据并保存到本地 |
+| R12 | 穿越火线安全分 | 添加账号时增加第三阶段扫码登录 https://cf.qq.com/act/6087/a20210701find/index.html 「穿越火线安全分」；记录并展示当前最新安全分、绑定大区/角色与安全分历史；已有账号可单独扫码登录/刷新安全分 |
 
 ## 技术调研记录（2026-12-27，匿名访问）
 
@@ -113,3 +114,28 @@
 - 信用分 cookies：`data/sessions/credit-account-<id>.json`（0600）；账号表新增 `credit_status`、`credit_score`、`credit_mtime`、`credit_collect_at`、`credit_error`、`credit_session_file`。
 - 信用分数据：`data/collections/account-<id>/credit.json`，包含 `score`、`mtime`、`evaluatedAt`、`history: [{ timestamp, date, score }]`、`historyError`、`fetchedAt` 等。
 - 账号列表卡片展示腾讯游戏信用分与「本次评估时间」；详情页新增「腾讯游戏信用」标签展示当前信用分、本次评估时间、最近 15 天曲线与明细表。
+
+## 穿越火线安全分接入（2026-12-27，已确认）
+
+### 1. 流程
+
+- 添加账号 / 重新扫码时，弹窗依次完成三阶段扫码：第 1 步腾讯游戏安全中心 → 第 2 步腾讯游戏信用 → 第 3 步穿越火线安全分（https://cf.qq.com/act/6087/a20210701find/index.html），沿用同一平台与同一 `sessionId`。
+- 安全分登录成功后展示当前最新安全分、绑定大区/角色与安全分历史，并把安全分、大区/角色、对局时长与历史写入本地；弹窗内结果面板点「完成」后关闭。
+- 已有账号可在账号卡片「穿越火线安全分」摘要条、详情页顶部按钮或「穿越火线安全分」标签中单独扫码登录安全分或刷新安全分。
+- 一般用户已绑定大区/角色，直接使用默认绑定大区采集即可，不实现大区绑定流程；若接口返回 `99998`（未绑定大区/角色）则提示用户先到穿越火线安全分页面完成绑定后重试。
+
+### 2. 安全分协议（纯 HTTP）
+
+- QQ 扫码：`xlogin`/`ptqrshow`/`ptqrlogin`（`appid=716027609&daid=383`、`pt_3rd_aid=102800680`、`s_url=https://graph.qq.com/oauth2.0/login_jump`）→ `check_sig` 拿 `p_skey` → `POST https://graph.qq.com/oauth2.0/authorize`（`client_id=102800680`、`redirect_uri=https://milo.qq.com/comm-htdocs/login/qc_redirect.html?parent_domain=https%3A%2F%2Fcf.qq.com&isMiloSDK=1&isPc=1`、`g_tk=hash33(p_skey,5381)`、`state=STATE`）取 302 `Location` 中的 `code` → `GET https://ams.game.qq.com/ams/userLoginSvr?a=qcCodeToOpenId&qc_code=<code>&appid=102800680&redirect_uri=<encodeURIComponent('https://milo.qq.com/comm-htdocs/login/qc_redirect.html')>&callback=miloJsonpCb_<rand>` 换 `openid`/`access_token`/`expires_in`。
+- 微信扫码：`https://open.weixin.qq.com/connect/qrconnect?appid=wxe299a3d7ecc631f1&scope=snsapi_login&redirect_uri=<encodeURIComponent('https://cf.qq.com/comm-htdocs/login/milosdk/wx_pc_redirect.html?appid=wxe299a3d7ecc631f1&sServiceType=undefined&originalUrl=<encodeURIComponent(cf页)>&oriOrigin=<encodeURIComponent('https://cf.qq.com')>')>` 取 `uuid` → `connect/qrcode/<uuid>` → 轮询 `l/qrconnect` 拿 `wxcode` → `GET https://apps.game.qq.com/ams/ame/codeToOpenId.php?appid=wxe299a3d7ecc631f1&wxcode=<wxcode>&originalUrl=<encodeURIComponent(cf页)>&wxcodedomain=cf.qq.com&acctype=wx&sServiceType=undefined`，`iRet=0` 时 `JSON.parse(sMsg)` 取 `openid`/`access_token`/`refresh_token`/`expires_in`。
+- 登录态 cookies：写入 `.game.qq.com` 域（`domain=game.qq.com`、`hostOnly=false`、`path=/`）的 `acctype`（QQ 为 `qc`，微信为 `wx`）、`appid`（QQ 为 `102800680`，微信为 `wxe299a3d7ecc631f1`）、`openid`、`access_token`、`refresh_token`（QQ 为空）。
+- 登录态校验：`GET https://ams.game.qq.com/ams/userLoginSvr?callback=miloJsonpCb_<rand>&acctype=qc|wx&appid=<appid>&access_token=...&openid=...&refresh_token=...&ieg_ams_sign=null&expires_time=null` → JSONP `{ errorCode: "0", isLogin: 1, nickName, loginType, face }` 为已登录；`isLogin: 0` / `errorCode: "-1"` 为未登录。
+- 安全分查询（AMS flow）：`POST https://cf.ams.game.qq.com/ams/ame/amesvr?sServiceType=cf&iActivityId=825003&sServiceDepartment=group_f&sSDID=f35f711d13e340ffc6465c6213dcc835`，表单 `sServiceType=cf&iActivityId=825003&sServiceDepartment=group_f&iFlowId=1156464&g_tk=<hash33(cookie skey || 'a1b2c3', 5381)>&sMiloTag=AMS-cf-<MMDDHHmmss>-<6位随机字母数字>-825003-1156464&e_code=0&g_code=0&eas_url=<双重编码 cf 页>&eas_refer=<双重编码 cf 页>&useItopPrdEnv=1`，微信额外 `ams_targetappid=wx79db870bffc454f4`，最后 `needGopenid=1`。
+- 安全分响应：`ret === "0"` 且 `modRet.jData.iRet === "0"` 时 `modRet.jData.data` 包含 `myScore`（当前安全分，字符串）、`nickName`（URL 编码，需 `decodeURIComponent`）、`areaName`（绑定大区）、`day`、`sumTime`（当前角色累计对局时长）、`lastSumTime`（昨日累计对局时长）、`list: [{ credit_ts: "YYYY.MM.DD", credit_score, credit_delta, reason_id, index, json_kv }]`（安全分历史，按日期从新到旧）。
+- 异常码：`101` 未登录/会话失效（需重新扫码）；`99998` 未绑定大区/角色；`-9999` / `-9998` 为 AMS 非致命提示可忽略；`501` 需要验证码（不支持自动采集）；其它返回 `sMsg` 错误提示。
+
+### 3. 本地存储
+
+- 安全分 cookies：`data/sessions/cf-account-<id>.json`（0600）；账号表新增 `cf_status`、`cf_score`、`cf_collect_at`、`cf_error`、`cf_session_file`、`cf_nickname`、`cf_area_name`。
+- 安全分数据：`data/collections/account-<id>/cf.json`，包含 `score`、`nickname`、`areaName`、`day`、`sumTime`、`lastSumTime`、`history: [{ index, date, score, delta, reason, jsonKv }]`、`fetchedAt`。
+- 账号列表卡片展示穿越火线安全分、绑定大区/角色与状态，未登录/失效时提供登录入口；详情页新增「穿越火线安全分」标签展示当前安全分、绑定大区/角色、对局时长、安全分历史曲线与明细表。

@@ -25,6 +25,13 @@ import {
   publicCreditLogin,
   collectCredit,
 } from './src/gamecredit.js';
+import {
+  startCfLogin,
+  getCfLoginSession,
+  stopCfLogin,
+  publicCfLogin,
+  collectCfSafe,
+} from './src/cfsafe.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -123,12 +130,20 @@ function creditSessionFileFor(accountId) {
   return path.join(SESSION_DIR, `credit-account-${accountId}.json`);
 }
 
+function cfSessionFileFor(accountId) {
+  return path.join(SESSION_DIR, `cf-account-${accountId}.json`);
+}
+
 function collectionDirFor(accountId) {
   return path.join(COLLECTION_DIR, `account-${accountId}`);
 }
 
 function creditDataFileFor(accountId) {
   return path.join(collectionDirFor(accountId), 'credit.json');
+}
+
+function cfDataFileFor(accountId) {
+  return path.join(collectionDirFor(accountId), 'cf.json');
 }
 
 function getAccountRow(id, userId) {
@@ -166,6 +181,13 @@ function toAccountDTO(row) {
     creditCollectAt: row.credit_collect_at || null,
     creditError: row.credit_error || null,
     hasCreditSession: !!row.credit_session_file && fs.existsSync(row.credit_session_file),
+    cfStatus: row.cf_status || 'idle',
+    cfScore: row.cf_score ?? null,
+    cfCollectAt: row.cf_collect_at || null,
+    cfError: row.cf_error || null,
+    cfNickname: row.cf_nickname || null,
+    cfAreaName: row.cf_area_name || null,
+    hasCfSession: !!row.cf_session_file && fs.existsSync(row.cf_session_file),
     createdAt: row.created_at,
     hasSession: !!row.session_file && fs.existsSync(row.session_file),
   };
@@ -192,6 +214,11 @@ function cleanupAccountFiles(accountId) {
     /* ignore */
   }
   try {
+    fs.rmSync(cfSessionFileFor(accountId), { force: true });
+  } catch {
+    /* ignore */
+  }
+  try {
     fs.rmSync(collectionDirFor(accountId), { recursive: true, force: true });
   } catch {
     /* ignore */
@@ -204,6 +231,7 @@ function cleanupAccountFiles(accountId) {
 
 const collectLocks = new Map();
 const creditLocks = new Map();
+const cfLocks = new Map();
 
 function collectCreditForAccount(accountId) {
   if (creditLocks.has(accountId)) return creditLocks.get(accountId);
@@ -284,6 +312,78 @@ function collectCreditForAccount(accountId) {
   creditLocks.set(accountId, task);
   return task.finally(() => {
     if (creditLocks.get(accountId) === task) creditLocks.delete(accountId);
+  });
+}
+
+function collectCfForAccount(accountId) {
+  if (cfLocks.has(accountId)) return cfLocks.get(accountId);
+  const task = (async () => {
+    const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
+    if (!row) throw new Error('账号不存在');
+    const sfile = row.cf_session_file || cfSessionFileFor(accountId);
+    if (!row.cf_session_file || !fs.existsSync(sfile)) {
+      db.prepare("UPDATE accounts SET cf_status = 'error', cf_error = ? WHERE id = ?").run(
+        '本地穿越火线安全分会话不存在，请重新扫码登录穿越火线安全分',
+        accountId
+      );
+      throw new SessionExpiredError('本地穿越火线安全分会话不存在，请重新扫码登录穿越火线安全分');
+    }
+
+    db.prepare("UPDATE accounts SET cf_status = 'running', cf_error = NULL WHERE id = ?").run(accountId);
+    try {
+      let saved;
+      try {
+        saved = JSON.parse(fs.readFileSync(sfile, 'utf8'));
+      } catch {
+        throw new SessionExpiredError('本地穿越火线安全分会话文件损坏，请重新扫码登录穿越火线安全分');
+      }
+      const result = await collectCfSafe({ cookies: saved.cookies || [] });
+      const now = nowIso();
+      const dir = collectionDirFor(accountId);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = {
+        score: result.score,
+        nickname: result.nickname,
+        areaName: result.areaName,
+        day: result.day,
+        sumTime: result.sumTime,
+        lastSumTime: result.lastSumTime,
+        history: result.history,
+        fetchedAt: now,
+      };
+      fs.writeFileSync(cfDataFileFor(accountId), JSON.stringify(payload, null, 2));
+      fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies: result.cookies }, null, 2), {
+        mode: 0o600,
+      });
+      db.prepare(
+        `UPDATE accounts
+            SET cf_status = 'done', cf_score = ?, cf_collect_at = ?, cf_error = ?,
+                cf_session_file = ?, cf_nickname = ?, cf_area_name = ?
+          WHERE id = ?`
+      ).run(
+        result.score,
+        now,
+        null,
+        sfile,
+        result.nickname || null,
+        result.areaName || null,
+        accountId
+      );
+      return payload;
+    } catch (err) {
+      const status = err instanceof SessionExpiredError ? 'expired' : 'error';
+      db.prepare('UPDATE accounts SET cf_status = ?, cf_error = ? WHERE id = ?').run(
+        status,
+        err?.message || '穿越火线安全分采集失败',
+        accountId
+      );
+      throw err;
+    }
+  })();
+
+  cfLocks.set(accountId, task);
+  return task.finally(() => {
+    if (cfLocks.get(accountId) === task) cfLocks.delete(accountId);
   });
 }
 
@@ -368,6 +468,14 @@ function collectForAccount(accountId) {
           await collectCreditForAccount(accountId);
         } catch (err) {
           console.error('[credit] collect error:', err?.message || err);
+        }
+      }
+      // 已登录穿越火线安全分时，同时刷新最新安全分与历史；失败不影响其它结果
+      if (row.cf_session_file && fs.existsSync(row.cf_session_file)) {
+        try {
+          await collectCfForAccount(accountId);
+        } catch (err) {
+          console.error('[cfsafe] collect error:', err?.message || err);
         }
       }
       return result;
@@ -462,7 +570,7 @@ function startAccountLogin(userId, platform, targetAccountId) {
       const res = handleLoginSuccess(userId, targetAccountId || null, me, cookies, s);
       // 游戏安全登录成功后立即进入第二阶段：腾讯游戏信用扫码登录（沿用同一个 sessionId 便于连续轮询）
       const row = db.prepare('SELECT platform FROM accounts WHERE id = ?').get(res.accountId);
-      startCreditLoginForAccount(userId, res.accountId, row?.platform || platform, sessionId);
+      startCreditLoginForAccount(userId, res.accountId, row?.platform || platform, sessionId, { chainCf: true });
       return res;
     },
   });
@@ -498,16 +606,61 @@ function handleCreditLoginSuccess(userId, accountId, platform, status, cookies) 
     .then(() => ({ accountId }));
 }
 
-function startCreditLoginForAccount(userId, accountId, platform, sessionId = null) {
+function startCreditLoginForAccount(userId, accountId, platform, sessionId = null, { chainCf = false } = {}) {
   const sid = sessionId || crypto.randomUUID();
   startCreditLogin(sid, platform, {
     userId,
     accountId,
-    onSuccess: ({ status, cookies, session: s }) => {
-      return handleCreditLoginSuccess(userId, accountId, platform, status, cookies, s);
+    onSuccess: async ({ status, cookies }) => {
+      const res = await handleCreditLoginSuccess(userId, accountId, platform, status, cookies);
+      // 添加账号 / 重新扫码流程：信用分登录成功后进入第三阶段穿越火线安全分扫码（沿用同一 sid 便于连续轮询）
+      if (chainCf) startCfLoginForAccount(userId, accountId, platform, sid);
+      return res;
     },
   });
   const started = getCreditLoginSession(sid);
+  if (started) {
+    started.accountId = accountId;
+    started.chainCf = !!chainCf;
+  }
+  return sid;
+}
+
+/* ------------------------------------------------------------------ */
+/* 穿越火线安全分登录与采集                                            */
+/* ------------------------------------------------------------------ */
+
+function handleCfLoginSuccess(userId, accountId, status, cookies) {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(accountId, userId);
+  if (!row) throw new Error('账号不存在或已删除');
+
+  const now = nowIso();
+  const sfile = cfSessionFileFor(accountId);
+  fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
+  db.prepare(
+    `UPDATE accounts
+        SET cf_session_file = ?, cf_status = 'running', cf_error = NULL
+      WHERE id = ? AND user_id = ?`
+  ).run(sfile, accountId, userId);
+
+  // 同步采集当前最新安全分、绑定大区/角色与安全分历史，便于扫码成功后立即在弹窗内展示
+  return collectCfForAccount(accountId)
+    .catch((err) => {
+      console.error('[cfsafe] collect after login failed:', err?.message || err);
+    })
+    .then(() => ({ accountId }));
+}
+
+function startCfLoginForAccount(userId, accountId, platform, sessionId = null) {
+  const sid = sessionId || crypto.randomUUID();
+  startCfLogin(sid, platform, {
+    userId,
+    accountId,
+    onSuccess: ({ status, cookies }) => {
+      return handleCfLoginSuccess(userId, accountId, status, cookies);
+    },
+  });
+  const started = getCfLoginSession(sid);
   if (started) started.accountId = accountId;
   return sid;
 }
@@ -536,10 +689,13 @@ app.get('/api/login-sessions/:sid', requireAuth, (req, res) => {
   const sOk = s && s.userId === req.user.id ? s : null;
   const c = getCreditLoginSession(req.params.sid);
   const cOk = c && c.userId === req.user.id ? c : null;
-  if (!sOk && !cOk) {
-    return res.json({ login: null, creditLogin: null, account: null });
+  const cf = getCfLoginSession(req.params.sid);
+  const cfOk = cf && cf.userId === req.user.id ? cf : null;
+  if (!sOk && !cOk && !cfOk) {
+    return res.json({ login: null, creditLogin: null, cfLogin: null, account: null });
   }
   const targetId =
+    (cfOk && (cfOk.resultAccountId || cfOk.accountId)) ||
     (cOk && (cOk.resultAccountId || cOk.accountId)) ||
     (sOk && (sOk.resultAccountId || sOk.targetAccountId)) ||
     null;
@@ -549,8 +705,10 @@ app.get('/api/login-sessions/:sid', requireAuth, (req, res) => {
   res.json({
     login: sOk ? publicLogin(sOk, req.query.qrVersion) : null,
     creditLogin: cOk ? publicCreditLogin(cOk, req.query.creditVersion) : null,
+    cfLogin: cfOk ? publicCfLogin(cfOk, req.query.cfVersion) : null,
     account: row ? toAccountDTO(row) : null,
     credit: row ? readCollection(row.id, 'credit') : null,
+    cf: row ? readCollection(row.id, 'cf') : null,
   });
 });
 
@@ -559,6 +717,8 @@ app.post('/api/login-sessions/:sid/stop', requireAuth, (req, res) => {
   if (s && s.userId === req.user.id) stopLogin(req.params.sid);
   const c = getCreditLoginSession(req.params.sid);
   if (c && c.userId === req.user.id) stopCreditLogin(req.params.sid);
+  const cf = getCfLoginSession(req.params.sid);
+  if (cf && cf.userId === req.user.id) stopCfLogin(req.params.sid);
   res.json({ ok: true });
 });
 
@@ -577,9 +737,34 @@ app.post('/api/credit-sessions', requireAuth, (req, res) => {
   if (!row) return res.status(404).json({ error: '登录会话不存在，请重新扫码登录' });
 
   const platform = row.platform;
+  const chainCf =
+    typeof req.body?.chainCf === 'boolean'
+      ? req.body.chainCf
+      : !!(credit && credit.userId === req.user.id && credit.chainCf);
   stopCreditLogin(sid);
-  startCreditLoginForAccount(req.user.id, row.id, platform, sid);
+  startCreditLoginForAccount(req.user.id, row.id, platform, sid, { chainCf });
   res.status(201).json({ sessionId: sid, platform, accountId: row.id });
+});
+
+// 重新发起第三阶段穿越火线安全分扫码（沿用同一 sid；也可用于安全分二维码过期后重试）
+app.post('/api/cf-sessions', requireAuth, (req, res) => {
+  const sid = String(req.body?.sid || '');
+  const s = getLoginSession(sid);
+  const credit = getCreditLoginSession(sid);
+  const cf = getCfLoginSession(sid);
+  const accountId =
+    (cf && cf.userId === req.user.id && (cf.accountId || cf.resultAccountId)) ||
+    (credit && credit.userId === req.user.id && credit.accountId) ||
+    (s && s.userId === req.user.id && (s.resultAccountId || s.targetAccountId)) ||
+    null;
+  const row = accountId
+    ? db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(accountId, req.user.id)
+    : null;
+  if (!row) return res.status(404).json({ error: '登录会话不存在，请重新扫码登录' });
+
+  stopCfLogin(sid);
+  startCfLoginForAccount(req.user.id, row.id, row.platform, sid);
+  res.status(201).json({ sessionId: sid, platform: row.platform, accountId: row.id });
 });
 
 // 为已有账号单独发起信用分扫码登录
@@ -587,6 +772,14 @@ app.post('/api/accounts/:id/credit-login', requireAuth, (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
   const sessionId = startCreditLoginForAccount(req.user.id, row.id, row.platform);
+  res.json({ sessionId, platform: row.platform, accountId: row.id });
+});
+
+// 为已有账号单独发起穿越火线安全分扫码登录
+app.post('/api/accounts/:id/cf-login', requireAuth, (req, res) => {
+  const row = getAccountRow(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: '账号不存在' });
+  const sessionId = startCfLoginForAccount(req.user.id, row.id, row.platform);
   res.json({ sessionId, platform: row.platform, accountId: row.id });
 });
 
@@ -643,6 +836,27 @@ app.post('/api/accounts/:id/credit/collect', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/accounts/:id/cf/collect', requireAuth, async (req, res) => {
+  const row = getAccountRow(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: '账号不存在' });
+  if (cfLocks.has(row.id)) {
+    return res.status(409).json({ error: '正在获取穿越火线安全分数据，请稍候', code: 'COLLECTING' });
+  }
+  try {
+    await collectCfForAccount(row.id);
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
+    res.json({ account: toAccountDTO(fresh), cf: readCollection(row.id, 'cf') });
+  } catch (err) {
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
+    const status = err instanceof SessionExpiredError ? 409 : 502;
+    res.status(status).json({
+      error: err?.message || '获取穿越火线安全分失败',
+      code: err?.code || 'CF_ERROR',
+      account: fresh ? toAccountDTO(fresh) : null,
+    });
+  }
+});
+
 app.get('/api/accounts/:id/data', requireAuth, (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
@@ -651,6 +865,7 @@ app.get('/api/accounts/:id/data', requireAuth, (req, res) => {
     punish: readCollection(row.id, 'punish'),
     report: readCollection(row.id, 'report'),
     credit: readCollection(row.id, 'credit'),
+    cf: readCollection(row.id, 'cf'),
   });
 });
 
@@ -682,6 +897,7 @@ app.use((err, req, res, next) => {
 // 服务重启后，未完成的采集状态复位（扫码会话只存在内存中，重启即失效）
 db.prepare("UPDATE accounts SET collect_status = 'idle' WHERE collect_status = 'running'").run();
 db.prepare("UPDATE accounts SET credit_status = 'idle' WHERE credit_status = 'running'").run();
+db.prepare("UPDATE accounts SET cf_status = 'idle' WHERE cf_status = 'running'").run();
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`[server] 已启动：http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);

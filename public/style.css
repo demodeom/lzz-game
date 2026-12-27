@@ -710,6 +710,23 @@ a {
   min-width: 120px;
 }
 
+.cf-strip {
+  background: linear-gradient(135deg, #fff7ed, #fffdf8);
+  border-color: #fbe3c4;
+}
+
+.cf-label {
+  color: #8a5300;
+}
+
+.cf-strip .credit-score {
+  color: #5c3b00;
+}
+
+.cf-strip .credit-score.empty {
+  color: #c9b89f;
+}
+
 .card-actions {
   display: flex;
   flex-wrap: wrap;
@@ -969,6 +986,32 @@ a {
   font-size: 13px;
   color: #33405a;
   font-weight: 600;
+}
+
+.cf-hero {
+  background: linear-gradient(135deg, #fff7ed, #ffffff 65%);
+  border-color: #fbe3c4;
+}
+
+.cf-hero .credit-hero-label {
+  color: #8a5300;
+}
+
+.cf-hero .credit-hero-score strong {
+  color: #5c3b00;
+}
+
+.cf-time-sub {
+  font-weight: 400;
+  color: #667085;
+}
+
+.credit-chart.cf-chart .chart-line {
+  stroke: #f08c00;
+}
+
+.credit-chart.cf-chart .chart-dot {
+  stroke: #f08c00;
 }
 
 .credit-chart-wrap {

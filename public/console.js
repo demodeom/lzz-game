@@ -59,6 +59,17 @@
     return map[account.creditStatus] || [account.creditStatus || '未登录', 'pill gray'];
   }
 
+  function cfStatusInfo(account) {
+    const map = {
+      idle: ['未登录', 'pill gray'],
+      running: ['获取中…', 'pill amber'],
+      done: ['已获取', 'pill green'],
+      error: ['获取失败', 'pill red'],
+      expired: ['需重新登录', 'pill red'],
+    };
+    return map[account.cfStatus] || [account.cfStatus || '未登录', 'pill gray'];
+  }
+
   function fmtDuration(sec) {
     const n = Number(sec);
     if (!Number.isFinite(n) || n <= 0) return '—';
@@ -162,12 +173,13 @@
     qr: {
       sessionId: null,
       platform: 'qq',
-      mode: 'add', // add | relogin | credit
+      mode: 'add', // add | relogin | credit | cf
       targetAccountId: null,
-      stage: 'gamesafe', // gamesafe | credit
+      stage: 'gamesafe', // gamesafe | credit | cf
       accountId: null,
       version: -1,
       creditVersion: -1,
+      cfVersion: -1,
       timer: null,
       open: false,
       lastQrVersion: -1,
@@ -178,7 +190,9 @@
   /* ---------------------------- 列表 ---------------------------- */
 
   function hasRunningAccount() {
-    return state.accounts.some((a) => a.collectStatus === 'running' || a.creditStatus === 'running');
+    return state.accounts.some(
+      (a) => a.collectStatus === 'running' || a.creditStatus === 'running' || a.cfStatus === 'running'
+    );
   }
 
   function scheduleListPoll() {
@@ -221,7 +235,7 @@
           el(
             'p',
             { class: 'muted' },
-            '点击右上角「添加账号」，选择 QQ 或微信并扫码登录。登录成功后会自动采集「处罚查询」「举报查询」与「腾讯游戏信用」数据。'
+            '点击右上角「添加账号」，选择 QQ 或微信并扫码登录。登录成功后会自动采集「处罚查询」「举报查询」「腾讯游戏信用」与「穿越火线安全分」数据。'
           ),
           el(
             'div',
@@ -288,6 +302,58 @@
     );
   }
 
+  function cfNeedsLogin(account) {
+    return !account.hasCfSession || account.cfStatus === 'expired' || account.cfStatus === 'error';
+  }
+
+  function cfSummaryEl(account) {
+    const hasScore = account.cfScore !== null && account.cfScore !== undefined;
+    const [statusText, statusCls] = cfStatusInfo(account);
+    const main = el(
+      'div',
+      { class: 'credit-main' },
+      el('span', { class: 'credit-label cf-label', text: '穿越火线安全分' }),
+      el('strong', { class: `credit-score${hasScore ? '' : ' empty'}`, text: hasScore ? String(account.cfScore) : '—' }),
+      hasScore ? el('span', { class: 'credit-unit', text: '分' }) : null,
+      el('span', { class: `pill ${statusCls}`, text: statusText })
+    );
+
+    let sub;
+    if (hasScore) {
+      const who = [account.cfAreaName, account.cfNickname].filter(Boolean).join(' · ');
+      sub = who ? `${who}${account.cfCollectAt ? ` · 更新于 ${fmtDateTime(account.cfCollectAt)}` : ''}` : `更新于 ${fmtDateTime(account.cfCollectAt)}`;
+    } else if (account.cfStatus === 'running') sub = '正在获取最新安全分与安全分历史…';
+    else sub = account.cfError || (account.hasCfSession ? '尚未获取安全分' : '尚未登录穿越火线安全分');
+
+    let btn = null;
+    if (cfNeedsLogin(account)) {
+      btn = el('button', {
+        class: 'btn primary small',
+        type: 'button',
+        text: account.hasCfSession ? '重新登录安全分' : '登录穿越火线安全分',
+        disabled: account.cfStatus === 'running',
+        onclick: (e) => {
+          e.stopPropagation();
+          openCfQr(account.id);
+        },
+      });
+    } else if (account.hasCfSession && account.cfStatus !== 'running') {
+      btn = el('button', {
+        class: 'btn ghost small',
+        type: 'button',
+        text: '刷新安全分',
+        onclick: (e) => refreshCf(account.id, e),
+      });
+    }
+
+    return el(
+      'div',
+      { class: 'credit-strip cf-strip' },
+      main,
+      el('div', { class: 'credit-strip-foot' }, el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub }), btn)
+    );
+  }
+
   function renderAccountCard(account) {
     const actions = el('div', { class: 'card-actions' });
     actions.append(
@@ -349,6 +415,7 @@
         )
       ),
       creditSummaryEl(account),
+      cfSummaryEl(account),
       stats,
       meta,
       actions
@@ -383,6 +450,18 @@
       toast('信用分已更新');
     } catch (err) {
       toast(err.message || '获取信用分失败');
+    }
+    await refreshAccounts().catch(() => {});
+    if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
+  }
+
+  async function refreshCf(accountId, ev) {
+    if (ev) ev.stopPropagation();
+    try {
+      await api(`/api/accounts/${accountId}/cf/collect`, { method: 'POST' });
+      toast('穿越火线安全分已更新');
+    } catch (err) {
+      toast(err.message || '获取穿越火线安全分失败');
     }
     await refreshAccounts().catch(() => {});
     if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
@@ -423,23 +502,31 @@
   const qrSteps = $('#qrSteps');
   const qrTabs = $('#qrTabs');
   const qrResult = $('#qrResult');
+  const qrResultBadge = $('#qrResultBadge');
   const qrResultScore = $('#qrResultScore');
+  const qrResultTimeLabel = $('#qrResultTimeLabel');
   const qrResultTime = $('#qrResultTime');
   const qrResultHistory = $('#qrResultHistory');
   const qrResultError = $('#qrResultError');
   const qrDoneBtn = $('#qrDoneBtn');
 
   function qrResetUI() {
-    const isCredit = state.qr.stage === 'credit';
+    const stage = state.qr.stage;
+    const loadingText =
+      stage === 'cf'
+        ? '正在获取穿越火线安全分登录二维码…'
+        : stage === 'credit'
+          ? '正在获取腾讯游戏信用登录二维码…'
+          : '正在获取二维码…';
     qrImg.hidden = true;
     qrImg.removeAttribute('src');
     qrLoading.hidden = false;
-    qrLoadingText.textContent = isCredit ? '正在获取腾讯游戏信用登录二维码…' : '正在获取二维码…';
+    qrLoadingText.textContent = loadingText;
     qrOverlay.hidden = true;
     qrOverlay.classList.remove('static');
     qrRetryBtn.hidden = true;
     qrStatus.className = 'qr-status';
-    qrStatus.textContent = isCredit ? '正在获取腾讯游戏信用登录二维码…' : '正在获取二维码…';
+    qrStatus.textContent = loadingText;
     qrBox.hidden = false;
     qrStatus.hidden = false;
     qrActions.hidden = false;
@@ -448,20 +535,25 @@
 
   function applyQrStageUI() {
     const platform = state.qr.platform;
-    const isCredit = state.qr.stage === 'credit';
-    if (isCredit) {
+    const stage = state.qr.stage;
+    const who = platform === 'wechat' ? '微信' : '手机 QQ';
+    if (stage === 'cf') {
+      qrTitle.textContent = '穿越火线安全分扫码登录';
+      qrSub.textContent = `请使用${who}扫描二维码登录穿越火线安全分`;
+      qrSteps.textContent = state.qr.mode === 'cf' ? '穿越火线安全分' : '第 3 / 3 步 · 穿越火线安全分';
+    } else if (stage === 'credit') {
       qrTitle.textContent = '腾讯游戏信用扫码登录';
-      qrSub.textContent = `请使用${platform === 'wechat' ? '微信' : '手机 QQ'}扫描二维码登录腾讯游戏信用`;
-      qrSteps.textContent = state.qr.mode === 'credit' ? '腾讯游戏信用' : '第 2 / 2 步 · 腾讯游戏信用';
+      qrSub.textContent = `请使用${who}扫描二维码登录腾讯游戏信用`;
+      qrSteps.textContent = state.qr.mode === 'credit' ? '腾讯游戏信用' : '第 2 / 3 步 · 腾讯游戏信用';
     } else {
       qrTitle.textContent = platform === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录';
       qrSub.textContent =
         platform === 'wechat'
           ? '打开微信「扫一扫」，扫描下方二维码并在手机上确认登录'
           : '打开手机 QQ「扫一扫」，扫描下方二维码并在手机上确认登录';
-      qrSteps.textContent = '第 1 / 2 步 · 腾讯游戏安全中心';
+      qrSteps.textContent = '第 1 / 3 步 · 腾讯游戏安全中心';
     }
-    qrTabs.hidden = state.qr.mode !== 'add' || isCredit;
+    qrTabs.hidden = state.qr.mode !== 'add' || stage !== 'gamesafe';
     qrTabs.querySelectorAll('.qr-tab').forEach((tab) => {
       tab.classList.toggle('active', tab.dataset.platform === platform);
     });
@@ -476,7 +568,7 @@
 
   function openQrModal(platform, stage) {
     state.qr.platform = PLATFORMS.includes(platform) ? platform : 'qq';
-    state.qr.stage = stage === 'credit' ? 'credit' : 'gamesafe';
+    state.qr.stage = stage === 'credit' ? 'credit' : stage === 'cf' ? 'cf' : 'gamesafe';
     state.qr.open = true;
     setQrPlatformBusy(false);
     applyQrStageUI();
@@ -487,6 +579,10 @@
   async function createLoginSession(platform, targetAccountId, mode = 'add') {
     if (mode === 'credit' && targetAccountId) {
       const res = await api(`/api/accounts/${targetAccountId}/credit-login`, { method: 'POST' });
+      return res.sessionId;
+    }
+    if (mode === 'cf' && targetAccountId) {
+      const res = await api(`/api/accounts/${targetAccountId}/cf-login`, { method: 'POST' });
       return res.sessionId;
     }
     const url = targetAccountId ? `/api/accounts/${targetAccountId}/relogin` : '/api/login-sessions';
@@ -505,6 +601,7 @@
     const token = (state.qr.reqToken = (state.qr.reqToken || 0) + 1);
     state.qr.version = -1;
     state.qr.creditVersion = -1;
+    state.qr.cfVersion = -1;
     state.qr.lastQrVersion = -1;
     try {
       const sessionId = await createLoginSession(platform, targetAccountId, mode);
@@ -514,8 +611,8 @@
         return;
       }
       state.qr.sessionId = sessionId;
-      state.qr.stage = mode === 'credit' ? 'credit' : 'gamesafe';
-      state.qr.accountId = mode === 'credit' ? targetAccountId : null;
+      state.qr.stage = mode === 'credit' ? 'credit' : mode === 'cf' ? 'cf' : 'gamesafe';
+      state.qr.accountId = mode === 'add' ? null : targetAccountId;
       applyQrStageUI();
       qrResetUI();
       scheduleQrPoll(0);
@@ -541,6 +638,7 @@
     state.qr.sessionId = null;
     state.qr.version = -1;
     state.qr.creditVersion = -1;
+    state.qr.cfVersion = -1;
     state.qr.lastQrVersion = -1;
     if (sid) api(`/api/login-sessions/${sid}/stop`, { method: 'POST' }).catch(() => {});
   }
@@ -580,6 +678,18 @@
     await startQrSession();
   }
 
+  async function openCfQr(accountId) {
+    const account = state.accounts.find((a) => a.id === accountId) || state.detail.account;
+    state.qr.mode = 'cf';
+    state.qr.targetAccountId = accountId;
+    state.qr.accountId = accountId;
+    state.qr.platform = account?.platform || 'qq';
+    state.qr.stage = 'cf';
+    dropQrSession();
+    openQrModal(state.qr.platform, 'cf');
+    await startQrSession();
+  }
+
   function closeQr() {
     state.qr.open = false;
     state.qr.targetAccountId = null;
@@ -597,8 +707,8 @@
 
   async function switchQrPlatform(platform) {
     if (!PLATFORMS.includes(platform) || state.qr.switching) return;
-    // 重新扫码 / 信用分登录的账号平台是固定的；进入第二阶段后也不支持切换
-    if (state.qr.mode !== 'add' || state.qr.stage === 'credit' || state.qr.accountId) return;
+    // 重新扫码 / 信用分登录 / 安全分登录的账号平台是固定的；进入后续阶段后也不支持切换
+    if (state.qr.mode !== 'add' || state.qr.stage !== 'gamesafe' || state.qr.accountId) return;
     if (state.qr.platform === platform && state.qr.sessionId) return;
     setQrPlatformBusy(true);
     dropQrSession();
@@ -664,7 +774,9 @@
     const hasScore = account?.creditScore !== null && account?.creditScore !== undefined;
     qrTitle.textContent = '腾讯游戏信用登录成功';
     qrSub.textContent = '已保存腾讯游戏信用会话，并同步记录信用分与评估时间';
-    qrSteps.textContent = '第 2 / 2 步 · 腾讯游戏信用';
+    qrSteps.textContent = state.qr.mode === 'credit' ? '腾讯游戏信用' : '第 2 / 3 步 · 腾讯游戏信用';
+    qrResultBadge.textContent = '腾讯游戏信用';
+    qrResultTimeLabel.textContent = '本次评估时间：';
     qrBox.hidden = true;
     qrStatus.hidden = true;
     qrActions.hidden = true;
@@ -677,6 +789,30 @@
       ? `最近 15 天共 ${history.length} 条记录：${history[0].date}（${history[0].score} 分）→ ${history[history.length - 1].date}（${history[history.length - 1].score} 分）`
       : credit?.historyError || '暂无最近 15 天信用分数据';
     const errMsg = loginError || account?.creditError || credit?.historyError || '';
+    qrResultError.hidden = !errMsg;
+    qrResultError.textContent = errMsg;
+  }
+
+  function showQrCfResult(cf, account, loginError) {
+    const hasScore = account?.cfScore !== null && account?.cfScore !== undefined;
+    qrTitle.textContent = '穿越火线安全分登录成功';
+    qrSub.textContent = '已保存穿越火线安全分会话，并同步记录安全分与历史';
+    qrSteps.textContent = state.qr.mode === 'cf' ? '穿越火线安全分' : '第 3 / 3 步 · 穿越火线安全分';
+    qrResultBadge.textContent = '穿越火线安全分';
+    qrResultTimeLabel.textContent = '绑定大区/角色：';
+    qrBox.hidden = true;
+    qrStatus.hidden = true;
+    qrActions.hidden = true;
+    qrResult.hidden = false;
+    qrResultScore.textContent = hasScore ? String(account.cfScore) : cf?.score != null ? String(cf.score) : '—';
+    const area = account?.cfAreaName || cf?.areaName || '—';
+    const role = account?.cfNickname || cf?.nickname || '—';
+    qrResultTime.textContent = `${area} · ${role}`;
+    const history = Array.isArray(cf?.history) ? cf.history : [];
+    qrResultHistory.textContent = history.length
+      ? `安全分历史共 ${history.length} 条，最近 ${history[0].date}（${history[0].score} 分）`
+      : '暂无穿越火线安全分历史记录';
+    const errMsg = loginError || account?.cfError || '';
     qrResultError.hidden = !errMsg;
     qrResultError.textContent = errMsg;
   }
@@ -723,13 +859,55 @@
     scheduleQrPoll(credit.state === 'waiting' ? 700 : 500);
   }
 
+  async function handleCfPoll(cfLogin, account, cfData) {
+    if (!cfLogin) {
+      showQrError('穿越火线安全分登录会话已结束，请重新获取二维码');
+      return;
+    }
+    if (cfLogin.state === 'success') {
+      const sessionId = state.qr.sessionId;
+      const accountId = cfLogin.resultAccountId || state.qr.accountId;
+      let acc = account;
+      let data = cfData;
+      // 等待服务端同步采集完成（账号状态从 running 变为 done/error）
+      for (let i = 0; i < 20 && acc?.cfStatus === 'running'; i++) {
+        if (!state.qr.open || state.qr.sessionId !== sessionId) return;
+        qrOverlay.hidden = false;
+        qrOverlay.classList.remove('static');
+        qrOverlayText.textContent = '正在获取穿越火线安全分数据…';
+        qrStatus.className = 'qr-status info';
+        qrStatus.textContent = '安全分登录成功，正在获取最新安全分与安全分历史…';
+        await new Promise((r) => setTimeout(r, 600));
+        try {
+          const res = await api(`/api/accounts/${accountId}/data`);
+          acc = res.account || acc;
+          data = res.cf || data;
+        } catch {
+          break;
+        }
+      }
+      if (!state.qr.open || state.qr.sessionId !== sessionId) return;
+      refreshAccounts().catch(() => {});
+      if (state.view === 'detail' && state.detail.id === accountId) loadDetail().catch(() => {});
+      showQrCfResult(data, acc, cfLogin.error);
+      return;
+    }
+    if (cfLogin.state === 'error' || cfLogin.state === 'expired') {
+      showQrError(cfLogin.error || cfLogin.message || '穿越火线安全分登录失败，请重试');
+      return;
+    }
+    applyQrLogin(cfLogin);
+    if (cfLogin.qrVersion > state.qr.cfVersion) state.qr.cfVersion = cfLogin.qrVersion;
+    scheduleQrPoll(cfLogin.state === 'waiting' ? 700 : 500);
+  }
+
   async function pollQr() {
     if (!state.qr.open || !state.qr.sessionId) return;
     const sessionId = state.qr.sessionId;
     let data;
     try {
       data = await api(
-        `/api/login-sessions/${sessionId}?qrVersion=${state.qr.version}&creditVersion=${state.qr.creditVersion}`
+        `/api/login-sessions/${sessionId}?qrVersion=${state.qr.version}&creditVersion=${state.qr.creditVersion}&cfVersion=${state.qr.cfVersion}`
       );
     } catch (err) {
       if (state.qr.open && state.qr.sessionId === sessionId) {
@@ -739,7 +917,7 @@
     }
     if (!state.qr.open || state.qr.sessionId !== sessionId) return;
 
-    const { login, creditLogin, account } = data;
+    const { login, creditLogin, cfLogin, account } = data;
 
     // 第一阶段：腾讯游戏安全中心
     if (state.qr.stage === 'gamesafe') {
@@ -780,7 +958,28 @@
     }
 
     // 第二阶段：腾讯游戏信用
-    await handleCreditPoll(creditLogin, account, data.credit);
+    if (state.qr.stage === 'credit') {
+      // 添加/重新扫码流程：信用分登录成功后服务端会立即启动第三阶段穿越火线安全分扫码，
+      // 检测到 cfLogin 后自动切换为安全分二维码
+      const chained = state.qr.mode === 'add' || state.qr.mode === 'relogin';
+      if (chained && cfLogin && !creditLogin?.error) {
+        state.qr.stage = 'cf';
+        state.qr.accountId = cfLogin.resultAccountId || account?.id || state.qr.accountId;
+        state.qr.cfVersion = -1;
+        state.qr.lastQrVersion = -1;
+        applyQrStageUI();
+        qrResetUI();
+        toast('腾讯游戏信用登录成功，请继续扫码登录穿越火线安全分');
+        refreshAccounts().catch(() => {});
+        await handleCfPoll(cfLogin, account, data.cf);
+        return;
+      }
+      await handleCreditPoll(creditLogin, account, data.credit);
+      return;
+    }
+
+    // 第三阶段：穿越火线安全分
+    await handleCfPoll(cfLogin, account, data.cf);
   }
 
   qrTabs.addEventListener('click', (ev) => {
@@ -791,13 +990,15 @@
 
   qrRetryBtn.addEventListener('click', async () => {
     if (!state.qr.open) return;
-    // 第二阶段二维码过期/失败：沿用当前 sessionId 重新发起信用分扫码
-    if (state.qr.stage === 'credit' && state.qr.sessionId) {
+    // 后续阶段二维码过期/失败：沿用当前 sessionId 重新发起对应阶段扫码
+    if ((state.qr.stage === 'credit' || state.qr.stage === 'cf') && state.qr.sessionId) {
       const sid = state.qr.sessionId;
+      const endpoint = state.qr.stage === 'credit' ? '/api/credit-sessions' : '/api/cf-sessions';
       try {
-        await api('/api/credit-sessions', { method: 'POST', body: { sid, platform: state.qr.platform } });
+        await api(endpoint, { method: 'POST', body: { sid, platform: state.qr.platform } });
         if (!state.qr.open || state.qr.sessionId !== sid) return;
-        state.qr.creditVersion = -1;
+        if (state.qr.stage === 'credit') state.qr.creditVersion = -1;
+        else state.qr.cfVersion = -1;
         state.qr.lastQrVersion = -1;
         applyQrStageUI();
         qrResetUI();
@@ -924,6 +1125,19 @@
         })
       );
     }
+    if (cfNeedsLogin(account)) {
+      actions.append(
+        el('button', {
+          class: 'btn ghost small',
+          type: 'button',
+          text: account.hasCfSession ? '重新登录安全分' : '登录安全分',
+          onclick: (e) => {
+            e.stopPropagation();
+            openCfQr(account.id);
+          },
+        })
+      );
+    }
     actions.append(
       el('button', {
         class: 'btn primary small',
@@ -963,6 +1177,12 @@
                 account.creditScore !== null && account.creditScore !== undefined
                   ? `信用分 ${account.creditScore} · 评估时间 ${fmtCreditDate(account.creditMtime)}`
                   : '信用分 未获取',
+            }),
+            el('span', {
+              text:
+                account.cfScore !== null && account.cfScore !== undefined
+                  ? `穿越火线安全分 ${account.cfScore}${account.cfAreaName ? ` · ${account.cfAreaName}` : ''}`
+                  : '穿越火线安全分 未获取',
             })
           )
         ),
@@ -1017,6 +1237,7 @@
 
     if (state.detail.tab === 'punish') renderPunish(wrap, data.punish);
     else if (state.detail.tab === 'report') renderReport(wrap, data.report);
+    else if (state.detail.tab === 'cf') renderCf(wrap, data.cf, account);
     else renderCredit(wrap, data.credit, account);
   }
 
@@ -1157,7 +1378,7 @@
     return node;
   }
 
-  function historyChart(history) {
+  function historyChart(history, { ariaLabel = '最近 15 天信用分变化曲线', extraClass = '' } = {}) {
     const W = 620;
     const H = 180;
     const padL = 44;
@@ -1178,9 +1399,9 @@
 
     const svg = svgEl('svg', {
       viewBox: `0 0 ${W} ${H}`,
-      class: 'credit-chart',
+      class: `credit-chart${extraClass ? ` ${extraClass}` : ''}`,
       role: 'img',
-      'aria-label': '最近 15 天信用分变化曲线',
+      'aria-label': ariaLabel,
     });
     for (const v of [max, (max + min) / 2, min]) {
       const yy = y(v);
@@ -1342,6 +1563,159 @@
     }
     wrap.append(section);
     wrap.append(el('p', { class: 'fetched-at', text: `信用分数据获取时间：${fmtDateTime(credit.fetchedAt)}` }));
+  }
+
+  /* ---------------------------- 穿越火线安全分 ---------------------------- */
+
+  function cfHistoryTable(history) {
+    const rows = history.map((h) => {
+      const delta = Number(h.delta);
+      const deltaText = Number.isFinite(delta) ? (delta > 0 ? `+${delta}` : String(delta)) : '—';
+      const deltaCls = Number.isFinite(delta) ? (delta > 0 ? 'text-up' : delta < 0 ? 'text-down' : '') : '';
+      return el(
+        'tr',
+        null,
+        cell(h.date),
+        cell(h.score),
+        el('td', { class: deltaCls, text: deltaText }),
+        cell(h.reason || '—', 'reason-cell')
+      );
+    });
+    return el(
+      'div',
+      { class: 'table-wrap' },
+      el(
+        'table',
+        { class: 'data-table compact' },
+        el(
+          'thead',
+          null,
+          el('tr', null, ['日期', '安全分', '变动', '原因'].map((c) => el('th', { text: c })))
+        ),
+        el('tbody', null, rows)
+      )
+    );
+  }
+
+  function renderCf(wrap, cf, account) {
+    const status = account.cfStatus || 'idle';
+    const hasSession = !!account.hasCfSession;
+
+    if (status === 'running' && !cf) {
+      wrap.append(
+        el('div', { class: 'loading-block' }, el('span', { class: 'spinner dark' }), '正在后台获取穿越火线安全分数据…')
+      );
+    }
+
+    const actions = el('div', { class: 'credit-actions' });
+    if (hasSession) {
+      actions.append(
+        el('button', {
+          class: 'btn ghost small',
+          type: 'button',
+          text: status === 'running' ? '获取中…' : '刷新安全分',
+          disabled: status === 'running',
+          onclick: (e) => refreshCf(account.id, e),
+        })
+      );
+    }
+    actions.append(
+      el('button', {
+        class: 'btn primary small',
+        type: 'button',
+        text: hasSession ? '重新扫码登录安全分' : '扫码登录穿越火线安全分',
+        onclick: (e) => {
+          e.stopPropagation();
+          openCfQr(account.id);
+        },
+      })
+    );
+
+    if (!cf) {
+      const desc =
+        status === 'error' || status === 'expired'
+          ? account.cfError || '获取穿越火线安全分失败'
+          : status === 'running'
+            ? '请稍候，安全分与历史数据获取完成后会自动展示。'
+            : '请扫码登录穿越火线安全分，登录成功后将展示当前最新安全分、绑定大区/角色与安全分历史。';
+      wrap.append(
+        el(
+          'div',
+          { class: 'empty small' },
+          el('h3', { text: '暂无穿越火线安全分数据' }),
+          el('p', { class: 'muted', text: desc }),
+          el('div', { class: 'empty-actions' }, actions)
+        )
+      );
+      return;
+    }
+
+    if (account.cfError) {
+      wrap.append(
+        el(
+          'div',
+          { class: 'banner warn' },
+          el(
+            'div',
+            {},
+            el('strong', { text: status === 'expired' ? '穿越火线安全分会话已失效' : '安全分数据获取存在问题' }),
+            el('div', { text: account.cfError })
+          ),
+          el('button', {
+            class: 'btn ghost small',
+            type: 'button',
+            text: '重新扫码登录安全分',
+            onclick: (e) => {
+              e.stopPropagation();
+              openCfQr(account.id);
+            },
+          })
+        )
+      );
+    }
+
+    const area = cf.areaName || account.cfAreaName || '—';
+    const role = cf.nickname || account.cfNickname || '—';
+    const scoreText = cf.score !== null && cf.score !== undefined ? String(cf.score) : account.cfScore != null ? String(account.cfScore) : '—';
+    wrap.append(
+      el(
+        'section',
+        { class: 'data-section credit-hero cf-hero' },
+        el(
+          'div',
+          { class: 'credit-hero-main' },
+          el('div', { class: 'credit-hero-label', text: '当前穿越火线安全分' }),
+          el(
+            'div',
+            { class: 'credit-hero-score' },
+            el('strong', { text: scoreText }),
+            el('span', { text: '分' })
+          ),
+          el('div', { class: 'credit-hero-time', text: `绑定大区/角色：${area} · ${role}` }),
+          el('div', {
+            class: 'credit-hero-time cf-time-sub',
+            text: `${cf.day || '今日'} 当前角色累计对局时长：${cf.sumTime !== '' && cf.sumTime !== undefined && cf.sumTime !== null ? cf.sumTime : '—'} · 昨日累计对局时长：${cf.lastSumTime !== '' && cf.lastSumTime !== undefined && cf.lastSumTime !== null ? cf.lastSumTime : '—'}`,
+          })
+        ),
+        actions
+      )
+    );
+
+    const history = Array.isArray(cf.history) ? cf.history : [];
+    // 接口返回按日期从新到旧，图表按时间升序展示
+    const ascending = [...history].reverse();
+    const section = el('section', { class: 'data-section' });
+    section.append(
+      el('h3', { class: 'section-title' }, '安全分历史', el('span', { class: 'count', text: String(history.length) }))
+    );
+    if (!history.length) {
+      section.append(el('p', { class: 'muted empty-line', text: '暂无穿越火线安全分历史记录。' }));
+    } else {
+      section.append(historyChart(ascending, { ariaLabel: '穿越火线安全分历史变化曲线', extraClass: 'cf-chart' }));
+      section.append(cfHistoryTable(ascending));
+    }
+    wrap.append(section);
+    wrap.append(el('p', { class: 'fetched-at', text: `安全分数据获取时间：${fmtDateTime(cf.fetchedAt)}` }));
   }
 
   /* ---------------------------- 顶栏与启动 ---------------------------- */
