@@ -40,6 +40,25 @@
     return fmtDateTime(n * 1000);
   }
 
+  function fmtCreditDate(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const d = new Date(n * 1000);
+    const p = (x) => String(x).padStart(2, '0');
+    return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
+  }
+
+  function creditStatusInfo(account) {
+    const map = {
+      idle: ['未登录', 'pill gray'],
+      running: ['获取中…', 'pill amber'],
+      done: ['已评估', 'pill green'],
+      error: ['获取失败', 'pill red'],
+      expired: ['需重新登录', 'pill red'],
+    };
+    return map[account.creditStatus] || [account.creditStatus || '未登录', 'pill gray'];
+  }
+
   function fmtDuration(sec) {
     const n = Number(sec);
     if (!Number.isFinite(n) || n <= 0) return '—';
@@ -143,9 +162,12 @@
     qr: {
       sessionId: null,
       platform: 'qq',
-      mode: 'add', // add | relogin
+      mode: 'add', // add | relogin | credit
       targetAccountId: null,
+      stage: 'gamesafe', // gamesafe | credit
+      accountId: null,
       version: -1,
+      creditVersion: -1,
       timer: null,
       open: false,
       lastQrVersion: -1,
@@ -156,7 +178,7 @@
   /* ---------------------------- 列表 ---------------------------- */
 
   function hasRunningAccount() {
-    return state.accounts.some((a) => a.collectStatus === 'running');
+    return state.accounts.some((a) => a.collectStatus === 'running' || a.creditStatus === 'running');
   }
 
   function scheduleListPoll() {
@@ -199,7 +221,7 @@
           el(
             'p',
             { class: 'muted' },
-            '点击右上角「添加账号」，选择 QQ 或微信并扫码登录。登录成功后会自动采集「处罚查询」和「举报查询」数据。'
+            '点击右上角「添加账号」，选择 QQ 或微信并扫码登录。登录成功后会自动采集「处罚查询」「举报查询」与「腾讯游戏信用」数据。'
           ),
           el(
             'div',
@@ -214,6 +236,28 @@
     const grid = el('div', { class: 'account-grid' });
     for (const account of state.accounts) grid.append(renderAccountCard(account));
     wrap.append(grid);
+  }
+
+  function creditSummaryEl(account) {
+    const hasScore = account.creditScore !== null && account.creditScore !== undefined;
+    const [statusText, statusCls] = creditStatusInfo(account);
+    const main = el(
+      'div',
+      { class: 'credit-main' },
+      el('span', { class: 'credit-label', text: '腾讯游戏信用' }),
+      el('strong', { class: `credit-score${hasScore ? '' : ' empty'}`, text: hasScore ? String(account.creditScore) : '—' }),
+      hasScore ? el('span', { class: 'credit-unit', text: '分' }) : null,
+      el('span', { class: `pill ${statusCls}`, text: statusText })
+    );
+    const sub = hasScore
+      ? `本次评估时间：${fmtCreditDate(account.creditMtime)}`
+      : account.creditError || '登录腾讯游戏信用后展示信用分与评估时间';
+    return el(
+      'div',
+      { class: 'credit-strip' },
+      main,
+      el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub })
+    );
   }
 
   function renderAccountCard(account) {
@@ -276,6 +320,7 @@
           el('div', { class: 'card-tags' }, platformBadge(account.platform), statusPill(account))
         )
       ),
+      creditSummaryEl(account),
       stats,
       meta,
       actions
@@ -303,6 +348,18 @@
     }
   }
 
+  async function refreshCredit(accountId, ev) {
+    if (ev) ev.stopPropagation();
+    try {
+      await api(`/api/accounts/${accountId}/credit/collect`, { method: 'POST' });
+      toast('信用分已更新');
+    } catch (err) {
+      toast(err.message || '获取信用分失败');
+    }
+    await refreshAccounts().catch(() => {});
+    if (state.view === 'detail' && state.detail.id === accountId) await loadDetail().catch(() => {});
+  }
+
   async function relogin(accountId, ev) {
     if (ev) ev.stopPropagation();
     await openReloginQr(accountId);
@@ -325,36 +382,58 @@
 
   const qrModal = $('#qrModal');
   const qrImg = $('#qrImg');
+  const qrBox = $('#qrBox');
   const qrLoading = $('#qrLoading');
   const qrLoadingText = $('#qrLoadingText');
   const qrOverlay = $('#qrOverlay');
   const qrOverlayText = $('#qrOverlayText');
   const qrStatus = $('#qrStatus');
+  const qrActions = $('#qrActions');
   const qrRetryBtn = $('#qrRetryBtn');
   const qrTitle = $('#qrTitle');
   const qrSub = $('#qrSub');
+  const qrSteps = $('#qrSteps');
   const qrTabs = $('#qrTabs');
+  const qrResult = $('#qrResult');
+  const qrResultScore = $('#qrResultScore');
+  const qrResultTime = $('#qrResultTime');
+  const qrResultHistory = $('#qrResultHistory');
+  const qrResultError = $('#qrResultError');
+  const qrDoneBtn = $('#qrDoneBtn');
 
   function qrResetUI() {
+    const isCredit = state.qr.stage === 'credit';
     qrImg.hidden = true;
     qrImg.removeAttribute('src');
     qrLoading.hidden = false;
-    qrLoadingText.textContent = '正在获取二维码…';
+    qrLoadingText.textContent = isCredit ? '正在获取腾讯游戏信用登录二维码…' : '正在获取二维码…';
     qrOverlay.hidden = true;
     qrOverlay.classList.remove('static');
     qrRetryBtn.hidden = true;
     qrStatus.className = 'qr-status';
-    qrStatus.textContent = '正在获取二维码…';
+    qrStatus.textContent = isCredit ? '正在获取腾讯游戏信用登录二维码…' : '正在获取二维码…';
+    qrBox.hidden = false;
+    qrStatus.hidden = false;
+    qrActions.hidden = false;
+    qrResult.hidden = true;
   }
 
-  function applyQrPlatformUI() {
+  function applyQrStageUI() {
     const platform = state.qr.platform;
-    qrTitle.textContent = platform === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录';
-    qrSub.textContent =
-      platform === 'wechat'
-        ? '打开微信「扫一扫」，扫描下方二维码并在手机上确认登录'
-        : '打开手机 QQ「扫一扫」，扫描下方二维码并在手机上确认登录';
-    qrTabs.hidden = state.qr.mode !== 'add';
+    const isCredit = state.qr.stage === 'credit';
+    if (isCredit) {
+      qrTitle.textContent = '腾讯游戏信用扫码登录';
+      qrSub.textContent = `请使用${platform === 'wechat' ? '微信' : '手机 QQ'}扫描二维码登录腾讯游戏信用`;
+      qrSteps.textContent = state.qr.mode === 'credit' ? '腾讯游戏信用' : '第 2 / 2 步 · 腾讯游戏信用';
+    } else {
+      qrTitle.textContent = platform === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录';
+      qrSub.textContent =
+        platform === 'wechat'
+          ? '打开微信「扫一扫」，扫描下方二维码并在手机上确认登录'
+          : '打开手机 QQ「扫一扫」，扫描下方二维码并在手机上确认登录';
+      qrSteps.textContent = '第 1 / 2 步 · 腾讯游戏安全中心';
+    }
+    qrTabs.hidden = state.qr.mode !== 'add' || isCredit;
     qrTabs.querySelectorAll('.qr-tab').forEach((tab) => {
       tab.classList.toggle('active', tab.dataset.platform === platform);
     });
@@ -367,15 +446,21 @@
     });
   }
 
-  function openQrModal(platform) {
+  function openQrModal(platform, stage) {
     state.qr.platform = PLATFORMS.includes(platform) ? platform : 'qq';
+    state.qr.stage = stage === 'credit' ? 'credit' : 'gamesafe';
     state.qr.open = true;
-    applyQrPlatformUI();
+    setQrPlatformBusy(false);
+    applyQrStageUI();
     qrResetUI();
     qrModal.hidden = false;
   }
 
-  async function createLoginSession(platform, targetAccountId) {
+  async function createLoginSession(platform, targetAccountId, mode = 'add') {
+    if (mode === 'credit' && targetAccountId) {
+      const res = await api(`/api/accounts/${targetAccountId}/credit-login`, { method: 'POST' });
+      return res.sessionId;
+    }
     const url = targetAccountId ? `/api/accounts/${targetAccountId}/relogin` : '/api/login-sessions';
     const res = await api(url, {
       method: 'POST',
@@ -384,24 +469,30 @@
     return res.sessionId;
   }
 
-  /** 为当前弹窗创建扫码会话（新添加不写库；重新扫码针对已有账号） */
+  /** 为当前弹窗创建扫码会话（新添加不写库；重新扫码针对已有账号；credit 为已有账号单独登录信用分） */
   async function startQrSession() {
     const platform = state.qr.platform;
-    const targetAccountId = state.qr.mode === 'relogin' ? state.qr.targetAccountId : null;
+    const mode = state.qr.mode;
+    const targetAccountId = mode === 'add' ? null : state.qr.targetAccountId;
     const token = (state.qr.reqToken = (state.qr.reqToken || 0) + 1);
     state.qr.version = -1;
+    state.qr.creditVersion = -1;
     state.qr.lastQrVersion = -1;
     try {
-      const sessionId = await createLoginSession(platform, targetAccountId);
+      const sessionId = await createLoginSession(platform, targetAccountId, mode);
       // 弹窗可能已关闭、已切换平台或已重新请求，丢弃过期结果
-      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform) {
+      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform || state.qr.mode !== mode) {
         api(`/api/login-sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
         return;
       }
       state.qr.sessionId = sessionId;
+      state.qr.stage = mode === 'credit' ? 'credit' : 'gamesafe';
+      state.qr.accountId = mode === 'credit' ? targetAccountId : null;
+      applyQrStageUI();
+      qrResetUI();
       scheduleQrPoll(0);
     } catch (err) {
-      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform) return;
+      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform || state.qr.mode !== mode) return;
       qrLoading.hidden = true;
       qrOverlay.hidden = true;
       qrRetryBtn.hidden = false;
@@ -421,6 +512,7 @@
     const sid = state.qr.sessionId;
     state.qr.sessionId = null;
     state.qr.version = -1;
+    state.qr.creditVersion = -1;
     state.qr.lastQrVersion = -1;
     if (sid) api(`/api/login-sessions/${sid}/stop`, { method: 'POST' }).catch(() => {});
   }
@@ -428,9 +520,11 @@
   async function openAddQr(platform) {
     state.qr.mode = 'add';
     state.qr.targetAccountId = null;
+    state.qr.accountId = null;
     state.qr.platform = PLATFORMS.includes(platform) ? platform : 'qq';
+    state.qr.stage = 'gamesafe';
     dropQrSession();
-    openQrModal(state.qr.platform);
+    openQrModal(state.qr.platform, 'gamesafe');
     await startQrSession();
   }
 
@@ -438,15 +532,30 @@
     const account = state.accounts.find((a) => a.id === accountId);
     state.qr.mode = 'relogin';
     state.qr.targetAccountId = accountId;
+    state.qr.accountId = null;
     state.qr.platform = account?.platform || 'qq';
+    state.qr.stage = 'gamesafe';
     dropQrSession();
-    openQrModal(state.qr.platform);
+    openQrModal(state.qr.platform, 'gamesafe');
+    await startQrSession();
+  }
+
+  async function openCreditQr(accountId) {
+    const account = state.accounts.find((a) => a.id === accountId) || state.detail.account;
+    state.qr.mode = 'credit';
+    state.qr.targetAccountId = accountId;
+    state.qr.accountId = accountId;
+    state.qr.platform = account?.platform || 'qq';
+    state.qr.stage = 'credit';
+    dropQrSession();
+    openQrModal(state.qr.platform, 'credit');
     await startQrSession();
   }
 
   function closeQr() {
     state.qr.open = false;
     state.qr.targetAccountId = null;
+    state.qr.accountId = null;
     dropQrSession();
     qrModal.hidden = true;
     qrImg.removeAttribute('src');
@@ -460,15 +569,13 @@
 
   async function switchQrPlatform(platform) {
     if (!PLATFORMS.includes(platform) || state.qr.switching) return;
-    if (state.qr.mode === 'relogin') {
-      // 重新扫码的账号平台是固定的，不支持切换
-      return;
-    }
+    // 重新扫码 / 信用分登录的账号平台是固定的；进入第二阶段后也不支持切换
+    if (state.qr.mode !== 'add' || state.qr.stage === 'credit' || state.qr.accountId) return;
     if (state.qr.platform === platform && state.qr.sessionId) return;
     setQrPlatformBusy(true);
     dropQrSession();
     state.qr.platform = platform;
-    applyQrPlatformUI();
+    applyQrStageUI();
     qrResetUI();
     try {
       await startQrSession();
@@ -515,58 +622,137 @@
     }
   }
 
+  function showQrError(message) {
+    qrLoading.hidden = true;
+    qrOverlay.hidden = true;
+    qrImg.hidden = true;
+    qrResult.hidden = true;
+    qrRetryBtn.hidden = false;
+    qrStatus.className = 'qr-status error';
+    qrStatus.textContent = message;
+  }
+
+  function showQrCreditResult(credit, account, loginError) {
+    const hasScore = account?.creditScore !== null && account?.creditScore !== undefined;
+    qrTitle.textContent = '腾讯游戏信用登录成功';
+    qrSub.textContent = '已保存腾讯游戏信用会话，并同步记录信用分与评估时间';
+    qrSteps.textContent = '第 2 / 2 步 · 腾讯游戏信用';
+    qrBox.hidden = true;
+    qrStatus.hidden = true;
+    qrActions.hidden = true;
+    qrResult.hidden = false;
+    qrResultScore.textContent = hasScore ? String(account.creditScore) : credit?.score != null ? String(credit.score) : '—';
+    const mtime = account?.creditMtime ?? credit?.mtime;
+    qrResultTime.textContent = mtime ? fmtCreditDate(mtime) : '—';
+    const history = Array.isArray(credit?.history) ? credit.history : [];
+    qrResultHistory.textContent = history.length
+      ? `最近 15 天共 ${history.length} 条记录：${history[0].date}（${history[0].score} 分）→ ${history[history.length - 1].date}（${history[history.length - 1].score} 分）`
+      : credit?.historyError || '暂无最近 15 天信用分数据';
+    const errMsg = loginError || account?.creditError || credit?.historyError || '';
+    qrResultError.hidden = !errMsg;
+    qrResultError.textContent = errMsg;
+  }
+
+  async function handleCreditPoll(credit, account, creditData) {
+    if (!credit) {
+      showQrError('信用分登录会话已结束，请重新获取二维码');
+      return;
+    }
+    if (credit.state === 'success') {
+      const sessionId = state.qr.sessionId;
+      const accountId = credit.resultAccountId || state.qr.accountId;
+      let acc = account;
+      let data = creditData;
+      // 等待服务端同步采集完成（账号状态从 running 变为 done/error）
+      for (let i = 0; i < 20 && acc?.creditStatus === 'running'; i++) {
+        if (!state.qr.open || state.qr.sessionId !== sessionId) return;
+        qrOverlay.hidden = false;
+        qrOverlay.classList.remove('static');
+        qrOverlayText.textContent = '正在获取腾讯游戏信用数据…';
+        qrStatus.className = 'qr-status info';
+        qrStatus.textContent = '信用分登录成功，正在获取最新信用分与最近 15 天数据…';
+        await new Promise((r) => setTimeout(r, 600));
+        try {
+          const res = await api(`/api/accounts/${accountId}/data`);
+          acc = res.account || acc;
+          data = res.credit || data;
+        } catch {
+          break;
+        }
+      }
+      if (!state.qr.open || state.qr.sessionId !== sessionId) return;
+      refreshAccounts().catch(() => {});
+      if (state.view === 'detail' && state.detail.id === accountId) loadDetail().catch(() => {});
+      showQrCreditResult(data, acc, credit.error);
+      return;
+    }
+    if (credit.state === 'error' || credit.state === 'expired') {
+      showQrError(credit.error || credit.message || '腾讯游戏信用登录失败，请重试');
+      return;
+    }
+    applyQrLogin(credit);
+    if (credit.qrVersion > state.qr.creditVersion) state.qr.creditVersion = credit.qrVersion;
+    scheduleQrPoll(credit.state === 'waiting' ? 700 : 500);
+  }
+
   async function pollQr() {
     if (!state.qr.open || !state.qr.sessionId) return;
     const sessionId = state.qr.sessionId;
     let data;
     try {
-      data = await api(`/api/login-sessions/${sessionId}?qrVersion=${state.qr.version}`);
+      data = await api(
+        `/api/login-sessions/${sessionId}?qrVersion=${state.qr.version}&creditVersion=${state.qr.creditVersion}`
+      );
     } catch (err) {
       if (state.qr.open && state.qr.sessionId === sessionId) {
-        qrLoading.hidden = true;
-        qrOverlay.hidden = true;
-        qrRetryBtn.hidden = false;
-        qrStatus.className = 'qr-status error';
-        qrStatus.textContent = err.message || '获取二维码失败';
+        showQrError(err.message || '获取二维码失败');
       }
       return;
     }
     if (!state.qr.open || state.qr.sessionId !== sessionId) return;
 
-    const login = data.login;
+    const { login, creditLogin, account } = data;
 
-    if (!login) {
-      // 服务端已无该登录会话（被停止或服务重启）
-      qrLoading.hidden = true;
-      qrOverlay.hidden = true;
-      qrRetryBtn.hidden = false;
-      qrStatus.className = 'qr-status error';
-      qrStatus.textContent = '登录会话已结束，请重新获取二维码';
+    // 第一阶段：腾讯游戏安全中心
+    if (state.qr.stage === 'gamesafe') {
+      // 游戏安全登录成功后服务端会立刻创建信用分登录会话，此时自动切换为第二阶段二维码
+      if (creditLogin) {
+        state.qr.stage = 'credit';
+        state.qr.accountId = creditLogin.resultAccountId || account?.id || state.qr.accountId;
+        state.qr.creditVersion = -1;
+        state.qr.lastQrVersion = -1;
+        applyQrStageUI();
+        qrResetUI();
+        toast('腾讯游戏安全登录成功，请继续扫码登录腾讯游戏信用');
+        refreshAccounts().catch(() => {});
+        await handleCreditPoll(creditLogin, account, data.credit);
+        return;
+      }
+      if (!login) {
+        showQrError('登录会话已结束，请重新获取二维码');
+        return;
+      }
+      if (login.state === 'success') {
+        // 兜底：正常情况下应已进入第二阶段
+        const isRelogin = state.qr.mode === 'relogin';
+        closeQr();
+        toast(login.error ? `登录成功，但保存会话失败：${login.error}` : '登录成功，正在后台采集数据…');
+        await refreshAccounts().catch(() => {});
+        if (isRelogin && state.view === 'detail') await loadDetail().catch(() => {});
+        return;
+      }
+      if (login.state === 'error' || login.state === 'expired') {
+        showQrError(login.error || login.message || '登录失败，请重试');
+        return;
+      }
+      applyQrLogin(login);
+      if (login.qrVersion > state.qr.version) state.qr.version = login.qrVersion;
+      scheduleQrPoll(login.state === 'waiting' ? 700 : 500);
       return;
     }
 
-    if (login.state === 'success') {
-      const isRelogin = state.qr.mode === 'relogin';
-      const resultAccountId = login.resultAccountId || null;
-      closeQr();
-      toast(login.error ? `登录成功，但保存会话失败：${login.error}` : '登录成功，正在后台采集数据…');
-      await refreshAccounts().catch(() => {});
-      if (isRelogin && state.view === 'detail') await loadDetail().catch(() => {});
-      return;
-    }
-
-    if (login.state === 'error' || login.state === 'expired') {
-      qrLoading.hidden = true;
-      qrOverlay.hidden = true;
-      qrRetryBtn.hidden = false;
-      qrStatus.className = 'qr-status error';
-      qrStatus.textContent = login.error || login.message || '登录失败，请重试';
-      return;
-    }
-
-    applyQrLogin(login);
-    if (login.qrVersion > state.qr.version) state.qr.version = login.qrVersion;
-    scheduleQrPoll(login.state === 'waiting' ? 700 : 500);
+    // 第二阶段：腾讯游戏信用
+    await handleCreditPoll(creditLogin, account, data.credit);
   }
 
   qrTabs.addEventListener('click', (ev) => {
@@ -577,9 +763,30 @@
 
   qrRetryBtn.addEventListener('click', async () => {
     if (!state.qr.open) return;
+    // 第二阶段二维码过期/失败：沿用当前 sessionId 重新发起信用分扫码
+    if (state.qr.stage === 'credit' && state.qr.sessionId) {
+      const sid = state.qr.sessionId;
+      try {
+        await api('/api/credit-sessions', { method: 'POST', body: { sid, platform: state.qr.platform } });
+        if (!state.qr.open || state.qr.sessionId !== sid) return;
+        state.qr.creditVersion = -1;
+        state.qr.lastQrVersion = -1;
+        applyQrStageUI();
+        qrResetUI();
+        scheduleQrPoll(0);
+        return;
+      } catch {
+        // 会话不存在（如服务重启），回退到重新创建登录会话
+      }
+    }
     dropQrSession();
     qrResetUI();
     await startQrSession();
+  });
+
+  qrDoneBtn.addEventListener('click', () => {
+    closeQr();
+    refreshAccounts().catch(() => {});
   });
 
   $('#qrCloseBtn').addEventListener('click', closeQr);
@@ -709,7 +916,13 @@
             { class: 'detail-meta' },
             el('span', { text: `登录时间：${fmtDateTime(account.lastLoginAt)}` }),
             el('span', { text: `最近采集：${fmtDateTime(account.lastCollectAt)}` }),
-            el('span', { text: `处罚 ${account.punishCount ?? 0} 条 · 举报 ${account.reportCount ?? 0} 条` })
+            el('span', { text: `处罚 ${account.punishCount ?? 0} 条 · 举报 ${account.reportCount ?? 0} 条` }),
+            el('span', {
+              text:
+                account.creditScore !== null && account.creditScore !== undefined
+                  ? `信用分 ${account.creditScore} · 评估时间 ${fmtCreditDate(account.creditMtime)}`
+                  : '信用分 未获取',
+            })
           )
         ),
         actions
@@ -762,7 +975,8 @@
     }
 
     if (state.detail.tab === 'punish') renderPunish(wrap, data.punish);
-    else renderReport(wrap, data.report);
+    else if (state.detail.tab === 'report') renderReport(wrap, data.report);
+    else renderCredit(wrap, data.credit, account);
   }
 
   function cell(text, cls) {
@@ -886,6 +1100,207 @@
       )
     );
     wrap.append(el('p', { class: 'fetched-at', text: `数据采集时间：${fmtDateTime(report.fetchedAt)}` }));
+  }
+
+  /* ---------------------------- 腾讯游戏信用 ---------------------------- */
+
+  function svgEl(tag, attrs = {}, ...children) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    }
+    for (const child of children.flat()) {
+      if (child === undefined || child === null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function historyChart(history) {
+    const W = 620;
+    const H = 180;
+    const padL = 44;
+    const padR = 18;
+    const padT = 18;
+    const padB = 32;
+    const scores = history.map((h) => Number(h.score));
+    let min = Math.min(...scores);
+    let max = Math.max(...scores);
+    if (min === max) {
+      min -= 5;
+      max += 5;
+    }
+    const span = max - min || 1;
+    const x = (i) =>
+      history.length === 1 ? padL + (W - padL - padR) / 2 : padL + ((W - padL - padR) * i) / (history.length - 1);
+    const y = (v) => padT + ((max - v) / span) * (H - padT - padB);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'credit-chart',
+      role: 'img',
+      'aria-label': '最近 15 天信用分变化曲线',
+    });
+    for (const v of [max, (max + min) / 2, min]) {
+      const yy = y(v);
+      svg.append(svgEl('line', { x1: padL, y1: yy, x2: W - padR, y2: yy, class: 'chart-grid' }));
+      svg.append(
+        svgEl('text', { x: padL - 8, y: yy + 4, class: 'chart-label', 'text-anchor': 'end' }, String(Math.round(v)))
+      );
+    }
+    if (history.length > 1) {
+      const pts = history
+        .map((h, i) => `${x(i).toFixed(1)},${y(Number(h.score)).toFixed(1)}`)
+        .join(' ');
+      svg.append(svgEl('polyline', { points: pts, class: 'chart-line', fill: 'none' }));
+    }
+    history.forEach((h, i) => {
+      const cx = x(i);
+      const cy = y(Number(h.score));
+      svg.append(svgEl('circle', { cx, cy, r: 3.5, class: 'chart-dot' }));
+      if (i === 0 || i === history.length - 1 || history.length <= 5) {
+        svg.append(
+          svgEl(
+            'text',
+            {
+              x: cx,
+              y: H - 10,
+              class: 'chart-label',
+              'text-anchor': i === 0 ? 'start' : i === history.length - 1 ? 'end' : 'middle',
+            },
+            h.date || ''
+          )
+        );
+      }
+    });
+    return el('div', { class: 'credit-chart-wrap' }, svg);
+  }
+
+  function historyTable(history) {
+    const rows = history.map((h, i) => {
+      const prev = i > 0 ? Number(history[i - 1].score) : null;
+      const delta = prev === null ? null : Number(h.score) - prev;
+      const deltaText = delta === null ? '—' : delta > 0 ? `+${delta}` : String(delta);
+      const deltaCls = delta === null ? '' : delta > 0 ? 'text-up' : delta < 0 ? 'text-down' : '';
+      return el('tr', null, cell(h.date), cell(h.score), el('td', { class: deltaCls, text: deltaText }));
+    });
+    return el(
+      'div',
+      { class: 'table-wrap' },
+      el(
+        'table',
+        { class: 'data-table compact' },
+        el('thead', null, el('tr', null, ['日期', '信用分', '较前一日'].map((c) => el('th', { text: c })))),
+        el('tbody', null, rows)
+      )
+    );
+  }
+
+  function renderCredit(wrap, credit, account) {
+    const status = account.creditStatus || 'idle';
+    const hasSession = !!account.hasCreditSession;
+
+    if (status === 'running' && !credit) {
+      wrap.append(
+        el('div', { class: 'loading-block' }, el('span', { class: 'spinner dark' }), '正在后台获取腾讯游戏信用数据…')
+      );
+    }
+
+    const actions = el('div', { class: 'credit-actions' });
+    if (hasSession) {
+      actions.append(
+        el('button', {
+          class: 'btn ghost small',
+          type: 'button',
+          text: status === 'running' ? '获取中…' : '刷新信用分',
+          disabled: status === 'running',
+          onclick: (e) => refreshCredit(account.id, e),
+        })
+      );
+    }
+    actions.append(
+      el('button', {
+        class: 'btn primary small',
+        type: 'button',
+        text: hasSession ? '重新扫码登录信用分' : '扫码登录腾讯游戏信用',
+        onclick: (e) => {
+          e.stopPropagation();
+          openCreditQr(account.id);
+        },
+      })
+    );
+
+    if (!credit) {
+      const desc =
+        status === 'error' || status === 'expired'
+          ? account.creditError || '获取信用分失败'
+          : status === 'running'
+            ? '请稍候，信用分与最近 15 天数据获取完成后会自动展示。'
+            : '请扫码登录腾讯游戏信用，登录成功后将展示最新信用分、本次评估时间与最近 15 天信用分变化。';
+      wrap.append(el('div', { class: 'empty small' }, el('h3', { text: '暂无腾讯游戏信用数据' }), el('p', { class: 'muted', text: desc }), el('div', { class: 'empty-actions' }, actions)));
+      return;
+    }
+
+    if (account.creditError) {
+      wrap.append(
+        el(
+          'div',
+          { class: 'banner warn' },
+          el(
+            'div',
+            {},
+            el('strong', { text: status === 'expired' ? '腾讯游戏信用会话已失效' : '信用分数据获取存在问题' }),
+            el('div', { text: account.creditError })
+          ),
+          el('button', {
+            class: 'btn ghost small',
+            type: 'button',
+            text: '重新扫码登录信用分',
+            onclick: (e) => {
+              e.stopPropagation();
+              openCreditQr(account.id);
+            },
+          })
+        )
+      );
+    }
+
+    wrap.append(
+      el(
+        'section',
+        { class: 'data-section credit-hero' },
+        el(
+          'div',
+          { class: 'credit-hero-main' },
+          el('div', { class: 'credit-hero-label', text: '当前信用分' }),
+          el(
+            'div',
+            { class: 'credit-hero-score' },
+            el('strong', { text: credit.score !== null && credit.score !== undefined ? String(credit.score) : '—' }),
+            el('span', { text: '分' })
+          ),
+          el('div', {
+            class: 'credit-hero-time',
+            text: `本次评估时间：${credit.mtime ? fmtCreditDate(credit.mtime) : '—'}`,
+          })
+        ),
+        actions
+      )
+    );
+
+    const history = Array.isArray(credit.history) ? credit.history : [];
+    const section = el('section', { class: 'data-section' });
+    section.append(
+      el('h3', { class: 'section-title' }, '最近 15 天信用分变化', el('span', { class: 'count', text: String(history.length) }))
+    );
+    if (!history.length) {
+      section.append(el('p', { class: 'muted empty-line', text: credit.historyError || '暂无最近 15 天信用分数据。' }));
+    } else {
+      section.append(historyChart(history));
+      section.append(historyTable(history));
+    }
+    wrap.append(section);
+    wrap.append(el('p', { class: 'fetched-at', text: `信用分数据获取时间：${fmtDateTime(credit.fetchedAt)}` }));
   }
 
   /* ---------------------------- 顶栏与启动 ---------------------------- */

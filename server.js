@@ -18,6 +18,13 @@ import {
   collectAccount,
   SessionExpiredError,
 } from './src/gamesafe.js';
+import {
+  startCreditLogin,
+  getCreditLoginSession,
+  stopCreditLogin,
+  publicCreditLogin,
+  collectCredit,
+} from './src/gamecredit.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -112,8 +119,16 @@ function sessionFileFor(accountId) {
   return path.join(SESSION_DIR, `account-${accountId}.json`);
 }
 
+function creditSessionFileFor(accountId) {
+  return path.join(SESSION_DIR, `credit-account-${accountId}.json`);
+}
+
 function collectionDirFor(accountId) {
   return path.join(COLLECTION_DIR, `account-${accountId}`);
+}
+
+function creditDataFileFor(accountId) {
+  return path.join(collectionDirFor(accountId), 'credit.json');
 }
 
 function getAccountRow(id, userId) {
@@ -145,6 +160,12 @@ function toAccountDTO(row) {
     lastError: row.last_error || null,
     punishCount: row.punish_count || 0,
     reportCount: row.report_count || 0,
+    creditStatus: row.credit_status || 'idle',
+    creditScore: row.credit_score ?? null,
+    creditMtime: row.credit_mtime ?? null,
+    creditCollectAt: row.credit_collect_at || null,
+    creditError: row.credit_error || null,
+    hasCreditSession: !!row.credit_session_file && fs.existsSync(row.credit_session_file),
     createdAt: row.created_at,
     hasSession: !!row.session_file && fs.existsSync(row.session_file),
   };
@@ -166,6 +187,11 @@ function cleanupAccountFiles(accountId) {
     /* ignore */
   }
   try {
+    fs.rmSync(creditSessionFileFor(accountId), { force: true });
+  } catch {
+    /* ignore */
+  }
+  try {
     fs.rmSync(collectionDirFor(accountId), { recursive: true, force: true });
   } catch {
     /* ignore */
@@ -177,6 +203,89 @@ function cleanupAccountFiles(accountId) {
 /* ------------------------------------------------------------------ */
 
 const collectLocks = new Map();
+const creditLocks = new Map();
+
+function collectCreditForAccount(accountId) {
+  if (creditLocks.has(accountId)) return creditLocks.get(accountId);
+  const task = (async () => {
+    const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
+    if (!row) throw new Error('账号不存在');
+    const sfile = row.credit_session_file || creditSessionFileFor(accountId);
+    if (!row.credit_session_file || !fs.existsSync(sfile)) {
+      db.prepare("UPDATE accounts SET credit_status = 'error', credit_error = ? WHERE id = ?").run(
+        '本地信用分会话不存在，请重新扫码登录腾讯游戏信用',
+        accountId
+      );
+      throw new SessionExpiredError('本地信用分会话不存在，请重新扫码登录腾讯游戏信用');
+    }
+
+    db.prepare("UPDATE accounts SET credit_status = 'running', credit_error = NULL WHERE id = ?").run(accountId);
+    try {
+      let saved;
+      try {
+        saved = JSON.parse(fs.readFileSync(sfile, 'utf8'));
+      } catch {
+        throw new SessionExpiredError('本地信用分会话文件损坏，请重新扫码登录腾讯游戏信用');
+      }
+      const result = await collectCredit({ cookies: saved.cookies || [] });
+      const now = nowIso();
+      const dir = collectionDirFor(accountId);
+      fs.mkdirSync(dir, { recursive: true });
+      // credit_info 业务错误（如 1310 没有五大维度信用分）记录在 credit.json 的 historyError，不影响最新信用分落库
+      const fatalErrs = Object.entries(result.errors || {})
+        .filter(([k]) => k !== 'creditInfo')
+        .map(([, v]) => v);
+      const payload = {
+        score: result.score,
+        mtime: result.mtime,
+        evaluatedAt: result.evaluatedAt,
+        history: result.history,
+        historyError: result.errors?.creditInfo || null,
+        subScoreInfo: result.subScoreInfo,
+        isHighQuality: result.isHighQuality,
+        nickname: result.nickname,
+        headUrl: result.headUrl,
+        fetchedAt: now,
+      };
+      fs.writeFileSync(creditDataFileFor(accountId), JSON.stringify(payload, null, 2));
+      fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies: result.cookies }, null, 2), {
+        mode: 0o600,
+      });
+      db.prepare(
+        `UPDATE accounts
+            SET credit_status = 'done', credit_score = ?, credit_mtime = ?, credit_collect_at = ?,
+                credit_error = ?, credit_session_file = ?
+          WHERE id = ?`
+      ).run(
+        result.score,
+        result.mtime,
+        now,
+        fatalErrs.length ? fatalErrs.join('；') : null,
+        sfile,
+        accountId
+      );
+      return payload;
+    } catch (err) {
+      if (err instanceof SessionExpiredError) {
+        db.prepare("UPDATE accounts SET credit_status = 'expired', credit_error = ? WHERE id = ?").run(
+          err.message,
+          accountId
+        );
+      } else {
+        db.prepare("UPDATE accounts SET credit_status = 'error', credit_error = ? WHERE id = ?").run(
+          err?.message || '信用分采集失败',
+          accountId
+        );
+      }
+      throw err;
+    }
+  })();
+
+  creditLocks.set(accountId, task);
+  return task.finally(() => {
+    if (creditLocks.get(accountId) === task) creditLocks.delete(accountId);
+  });
+}
 
 function collectForAccount(accountId) {
   if (collectLocks.has(accountId)) return collectLocks.get(accountId);
@@ -252,6 +361,15 @@ function collectForAccount(accountId) {
         reportCount,
         accountId
       );
+
+      // 已登录腾讯游戏信用时，同时刷新最新信用分与近 15 天数据；失败不影响处罚/举报结果
+      if (row.credit_session_file && fs.existsSync(row.credit_session_file)) {
+        try {
+          await collectCreditForAccount(accountId);
+        } catch (err) {
+          console.error('[credit] collect error:', err?.message || err);
+        }
+      }
       return result;
     } catch (err) {
       if (err instanceof SessionExpiredError) {
@@ -341,10 +459,57 @@ function startAccountLogin(userId, platform, targetAccountId) {
     userId,
     targetAccountId: targetAccountId || null,
     onSuccess: ({ me, cookies, session: s }) => {
-      return handleLoginSuccess(userId, targetAccountId || null, me, cookies, s);
+      const res = handleLoginSuccess(userId, targetAccountId || null, me, cookies, s);
+      // 游戏安全登录成功后立即进入第二阶段：腾讯游戏信用扫码登录（沿用同一个 sessionId 便于连续轮询）
+      const row = db.prepare('SELECT platform FROM accounts WHERE id = ?').get(res.accountId);
+      startCreditLoginForAccount(userId, res.accountId, row?.platform || platform, sessionId);
+      return res;
     },
   });
   return sessionId;
+}
+
+/* ------------------------------------------------------------------ */
+/* 腾讯游戏信用登录与采集                                              */
+/* ------------------------------------------------------------------ */
+
+function handleCreditLoginSuccess(userId, accountId, platform, status, cookies) {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(accountId, userId);
+  if (!row) throw new Error('账号不存在或已删除');
+
+  const now = nowIso();
+  const sfile = creditSessionFileFor(accountId);
+  fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
+
+  const nickname = String(status?.nickname || '').trim() || row.nickname || null;
+  const avatar = normalizeAvatar(status?.head_url || row.avatar) || null;
+  db.prepare(
+    `UPDATE accounts
+        SET credit_session_file = ?, credit_status = 'running', credit_error = NULL,
+            nickname = COALESCE(?, nickname), avatar = COALESCE(?, avatar)
+      WHERE id = ? AND user_id = ?`
+  ).run(sfile, nickname, avatar, accountId, userId);
+
+  // 同步采集最新信用分、本次评估时间与近 15 天数据，便于扫码成功后立即在弹窗内展示
+  return collectCreditForAccount(accountId)
+    .catch((err) => {
+      console.error('[credit] collect after login failed:', err?.message || err);
+    })
+    .then(() => ({ accountId }));
+}
+
+function startCreditLoginForAccount(userId, accountId, platform, sessionId = null) {
+  const sid = sessionId || crypto.randomUUID();
+  startCreditLogin(sid, platform, {
+    userId,
+    accountId,
+    onSuccess: ({ status, cookies, session: s }) => {
+      return handleCreditLoginSuccess(userId, accountId, platform, status, cookies, s);
+    },
+  });
+  const started = getCreditLoginSession(sid);
+  if (started) started.accountId = accountId;
+  return sid;
 }
 
 /* ------------------------------------------------------------------ */
@@ -368,23 +533,61 @@ app.post('/api/login-sessions', requireAuth, (req, res) => {
 
 app.get('/api/login-sessions/:sid', requireAuth, (req, res) => {
   const s = getLoginSession(req.params.sid);
-  if (!s || s.userId !== req.user.id) {
-    return res.json({ login: null, account: null });
+  const sOk = s && s.userId === req.user.id ? s : null;
+  const c = getCreditLoginSession(req.params.sid);
+  const cOk = c && c.userId === req.user.id ? c : null;
+  if (!sOk && !cOk) {
+    return res.json({ login: null, creditLogin: null, account: null });
   }
-  const targetId = s.resultAccountId || s.targetAccountId || null;
+  const targetId =
+    (cOk && (cOk.resultAccountId || cOk.accountId)) ||
+    (sOk && (sOk.resultAccountId || sOk.targetAccountId)) ||
+    null;
   const row = targetId
     ? db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(targetId, req.user.id)
     : null;
   res.json({
-    login: publicLogin(s, req.query.qrVersion),
+    login: sOk ? publicLogin(sOk, req.query.qrVersion) : null,
+    creditLogin: cOk ? publicCreditLogin(cOk, req.query.creditVersion) : null,
     account: row ? toAccountDTO(row) : null,
+    credit: row ? readCollection(row.id, 'credit') : null,
   });
 });
 
 app.post('/api/login-sessions/:sid/stop', requireAuth, (req, res) => {
   const s = getLoginSession(req.params.sid);
   if (s && s.userId === req.user.id) stopLogin(req.params.sid);
+  const c = getCreditLoginSession(req.params.sid);
+  if (c && c.userId === req.user.id) stopCreditLogin(req.params.sid);
   res.json({ ok: true });
+});
+
+// 重新发起第二阶段信用分扫码（沿用游戏安全登录会话 sid；也可用于信用分二维码过期后重试）
+app.post('/api/credit-sessions', requireAuth, (req, res) => {
+  const sid = String(req.body?.sid || '');
+  const s = getLoginSession(sid);
+  const credit = getCreditLoginSession(sid);
+  const accountId =
+    (credit && credit.userId === req.user.id && credit.accountId) ||
+    (s && s.userId === req.user.id && (s.resultAccountId || s.targetAccountId)) ||
+    null;
+  const row = accountId
+    ? db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(accountId, req.user.id)
+    : null;
+  if (!row) return res.status(404).json({ error: '登录会话不存在，请重新扫码登录' });
+
+  const platform = row.platform;
+  stopCreditLogin(sid);
+  startCreditLoginForAccount(req.user.id, row.id, platform, sid);
+  res.status(201).json({ sessionId: sid, platform, accountId: row.id });
+});
+
+// 为已有账号单独发起信用分扫码登录
+app.post('/api/accounts/:id/credit-login', requireAuth, (req, res) => {
+  const row = getAccountRow(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: '账号不存在' });
+  const sessionId = startCreditLoginForAccount(req.user.id, row.id, row.platform);
+  res.json({ sessionId, platform: row.platform, accountId: row.id });
 });
 
 app.post('/api/accounts/:id/relogin', requireAuth, (req, res) => {
@@ -419,6 +622,27 @@ app.post('/api/accounts/:id/collect', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/accounts/:id/credit/collect', requireAuth, async (req, res) => {
+  const row = getAccountRow(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: '账号不存在' });
+  if (creditLocks.has(row.id)) {
+    return res.status(409).json({ error: '正在获取信用分数据，请稍候', code: 'COLLECTING' });
+  }
+  try {
+    await collectCreditForAccount(row.id);
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
+    res.json({ account: toAccountDTO(fresh), credit: readCollection(row.id, 'credit') });
+  } catch (err) {
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
+    const status = err instanceof SessionExpiredError ? 409 : 502;
+    res.status(status).json({
+      error: err?.message || '获取信用分失败',
+      code: err?.code || 'CREDIT_ERROR',
+      account: fresh ? toAccountDTO(fresh) : null,
+    });
+  }
+});
+
 app.get('/api/accounts/:id/data', requireAuth, (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
@@ -426,6 +650,7 @@ app.get('/api/accounts/:id/data', requireAuth, (req, res) => {
     account: toAccountDTO(row),
     punish: readCollection(row.id, 'punish'),
     report: readCollection(row.id, 'report'),
+    credit: readCollection(row.id, 'credit'),
   });
 });
 
@@ -456,6 +681,7 @@ app.use((err, req, res, next) => {
 
 // 服务重启后，未完成的采集状态复位（扫码会话只存在内存中，重启即失效）
 db.prepare("UPDATE accounts SET collect_status = 'idle' WHERE collect_status = 'running'").run();
+db.prepare("UPDATE accounts SET credit_status = 'idle' WHERE credit_status = 'running'").run();
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`[server] 已启动：http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);

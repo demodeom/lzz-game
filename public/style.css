@@ -645,6 +645,57 @@ a {
   word-break: break-all;
 }
 
+.credit-strip {
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: linear-gradient(135deg, #f2f6ff, #fbfcff);
+  border: 1px solid #e0e9fb;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.credit-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credit-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #36507f;
+  letter-spacing: 0.2px;
+}
+
+.credit-score {
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: 800;
+  color: #1b2a5c;
+}
+
+.credit-score.empty {
+  color: #b3bacb;
+}
+
+.credit-unit {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: -4px;
+}
+
+.credit-main .pill {
+  margin-left: auto;
+}
+
+.credit-sub {
+  font-size: 12px;
+  color: #33405a;
+  word-break: break-word;
+}
+
 .card-actions {
   display: flex;
   flex-wrap: wrap;
@@ -857,6 +908,104 @@ a {
   text-align: right;
 }
 
+.credit-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credit-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: linear-gradient(135deg, #f2f6ff, #ffffff 65%);
+  border-color: #dbe6ff;
+}
+
+.credit-hero-label {
+  font-size: 13px;
+  color: #36507f;
+  font-weight: 600;
+}
+
+.credit-hero-score {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.05;
+  margin-top: 4px;
+}
+
+.credit-hero-score strong {
+  font-size: 52px;
+  font-weight: 800;
+  color: #1b2a5c;
+  letter-spacing: -1px;
+}
+
+.credit-hero-score span {
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.credit-hero-time {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #33405a;
+  font-weight: 600;
+}
+
+.credit-chart-wrap {
+  margin-bottom: 14px;
+}
+
+.credit-chart {
+  width: 100%;
+  max-width: 720px;
+  height: auto;
+  display: block;
+}
+
+.credit-chart .chart-grid {
+  stroke: #e8edf6;
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.credit-chart .chart-line {
+  stroke: var(--primary);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.credit-chart .chart-dot {
+  fill: #fff;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+}
+
+.credit-chart .chart-label {
+  fill: #7a8499;
+  font-size: 11px;
+}
+
+.data-table.compact {
+  min-width: 0;
+}
+
+.text-up {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.text-down {
+  color: var(--red);
+  font-weight: 600;
+}
+
 /* ------------------------------ 弹窗 ------------------------------ */
 
 .modal-mask {
@@ -925,6 +1074,19 @@ a {
   color: var(--muted);
   font-size: 13px;
   margin-top: 6px;
+}
+
+.qr-steps {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .qr-tabs {
@@ -1034,6 +1196,70 @@ a {
   justify-content: center;
   gap: 10px;
   margin-top: 16px;
+}
+
+.qr-result {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 16px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #f5f8ff, #ffffff);
+  border: 1px solid #dbe6ff;
+}
+
+.qr-result-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  letter-spacing: 1px;
+}
+
+.qr-result-score {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1;
+}
+
+.qr-result-score strong {
+  font-size: 46px;
+  font-weight: 800;
+  color: #1b2a5c;
+  letter-spacing: -1px;
+}
+
+.qr-result-score span {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.qr-result-time {
+  font-size: 13px;
+  color: #33405a;
+  font-weight: 600;
+}
+
+.qr-result-history {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.qr-result-error {
+  font-size: 12px;
+  color: #8a5300;
+  background: var(--amber-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+  text-align: left;
+  word-break: break-all;
+}
+
+.qr-result .btn {
+  margin-top: 6px;
+  min-width: 120px;
 }
 
 .spinner {

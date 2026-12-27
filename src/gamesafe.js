@@ -729,6 +729,8 @@ async function finishLogin(s, jar, result, onSuccess) {
 
 export const __internals = {
   CookieJar,
+  request,
+  sleep,
   followRedirects,
   parsePtuiCB,
   parseWxPoll,

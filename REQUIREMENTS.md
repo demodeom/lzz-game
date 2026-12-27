@@ -18,6 +18,9 @@
 | R6 | 采集「举报查询」数据 | 登录成功后自动采集 `/api/proxy/user_report` 接口数据 |
 | R7 | 会话本地持久化 | 登录成功后将会话数据保存到本地；下次直接复用会话通过接口获取数据，无需重新登录 |
 | R8 | 控制台默认视图 | 后台控制台默认展示已添加的 QQ / 微信账号列表 |
+| R9 | 两阶段扫码登录 | 添加账号时先扫码登录腾讯游戏安全中心，成功后再扫码登录腾讯游戏信用 |
+| R10 | 最新信用分与评估时间 | 信用分登录成功后展示最新信用分与「本次评估时间」，并记录到本地 |
+| R11 | 近 15 天信用分数据 | 通过信用分接口拉取最近 15 天信用分数据并保存到本地 |
 
 ## 技术调研记录（2026-12-27，匿名访问）
 
@@ -85,3 +88,28 @@
 - [ ] R1 账号注册
 - [ ] R2 账号登录
 - [ ] R3 控制台
+
+## 腾讯游戏信用接入（2026-12-27，已确认）
+
+### 1. 流程
+
+- 添加账号时，弹窗先展示腾讯游戏安全中心登录二维码（QQ / 微信）；游戏安全登录成功后**不关闭弹窗**，自动进入第 2 步，展示腾讯游戏信用（https://gamecredit.qq.com/static/web/index.html#/index）登录二维码，沿用同一平台。
+- 信用分登录成功后展示当前最新信用分与「本次评估时间」，并把评估时间、信用分、近 15 天记录写入本地；弹窗内结果面板点「完成」后关闭。
+- 已有账号可在账号卡片 / 详情页「腾讯游戏信用」中单独扫码登录信用分或刷新信用分。
+- 任一步扫码未成功前不写入账号记录；游戏安全扫码成功后创建账号并后台采集处罚/举报，随后进入信用分扫码阶段。
+
+### 2. 信用分协议（纯 HTTP）
+
+- 登录入口：`https://gamecredit.qq.com/login-ui/index.html?cPageName=middle&type=QQ|WX&backUrl=reload&appId=<appId>&code=<code>`，登录层调用 `GET https://gamecredit.qq.com/connect?code=<code>&appId=<appId>&atype=QQ|WX` 换登录态（`ret === 0` 成功）。
+- QQ OAuth：`appId=102053620`，`redirect_uri=https://gamecredit.qq.com/login-ui/index.html?cPageName=middle&type=QQ&backUrl=reload&appId=102053620`；`xlogin` 参数 `appid=716027609&daid=383&style=33...&s_url=graph.qq.com/oauth2.0/login_jump&pt_3rd_aid=102053620`；`ptqrshow`/`ptqrlogin` 带 `pt_3rd_aid=102053620`；`check_sig` 后在 `graph.qq.com/oauth2.0/authorize`（POST 表单，`client_id=102053620`、`state=qqconnect_1`、`g_tk=hash33(p_skey,5381)`）取 code。
+- 微信 OAuth：`qrconnect` 使用 `appid=wxfe1251bd1e58b19e`，`redirect_uri=https://gamecredit.qq.com/login-ui/index.html?cPageName=middle&type=WX&backUrl=reload&appId=wxfe1251bd1e58b19e`；`/connect` 使用 `appId=wxfe1251bd1e58b19e&atype=WX`。
+- 登录态校验：`GET /api/credit/login_status` → `{ err: 0, data: { login_type, nickname, head_url } }`（`login_type === 1` 为 QQ，2 为微信）。
+- 最新信用分：`GET /api/{qq|wx}/proxy/query_common_credit` → `data: { mtime, score }`；`mtime` 为秒级时间戳，页面按 `YYYY.MM.DD` 显示为「本次评估时间」。
+- 近 15 天数据：`GET /api/{qq|wx}/proxy/credit_info` → `data: { sub_score_info, is_highquality, score_change: [{ timestamp, score }] }`；按北京时间取最近 15 天，升序去重。业务错误时（如 `1310` 没有五大维度信用分）以 `query_common_credit` 的最新分为准，15 天历史为空并记录 `historyError`。
+- 未登录或会话失效：`/api/credit/login_status`、`/api/{qq|wx}/proxy/query_common_credit`、`/api/{qq|wx}/proxy/credit_info` 返回 `err === -6`，视为会话失效，需重新扫码。
+
+### 3. 本地存储
+
+- 信用分 cookies：`data/sessions/credit-account-<id>.json`（0600）；账号表新增 `credit_status`、`credit_score`、`credit_mtime`、`credit_collect_at`、`credit_error`、`credit_session_file`。
+- 信用分数据：`data/collections/account-<id>/credit.json`，包含 `score`、`mtime`、`evaluatedAt`、`history: [{ timestamp, date, score }]`、`historyError`、`fetchedAt` 等。
+- 账号列表卡片展示腾讯游戏信用分与「本次评估时间」；详情页新增「腾讯游戏信用」标签展示当前信用分、本次评估时间、最近 15 天曲线与明细表。

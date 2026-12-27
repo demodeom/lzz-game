@@ -50,12 +50,31 @@ CREATE TABLE IF NOT EXISTS accounts (
   last_error TEXT,
   punish_count INTEGER NOT NULL DEFAULT 0,
   report_count INTEGER NOT NULL DEFAULT 0,
+  credit_status TEXT NOT NULL DEFAULT 'idle',
+  credit_score INTEGER,
+  credit_mtime INTEGER,
+  credit_collect_at TEXT,
+  credit_error TEXT,
+  credit_session_file TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
 `);
+
+// 兼容旧数据库：补充腾讯游戏信用相关字段
+const accountColumns = new Set(db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name));
+for (const [name, definition] of [
+  ['credit_status', "TEXT NOT NULL DEFAULT 'idle'"],
+  ['credit_score', 'INTEGER'],
+  ['credit_mtime', 'INTEGER'],
+  ['credit_collect_at', 'TEXT'],
+  ['credit_error', 'TEXT'],
+  ['credit_session_file', 'TEXT'],
+]) {
+  if (!accountColumns.has(name)) db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${definition}`);
+}
 
 export function nowIso() {
   return new Date().toISOString();
