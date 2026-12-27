@@ -299,21 +299,20 @@ async function handleLoginSuccess(accountId, userId, me, cookies, session) {
     }
   }
 
+  // 1. 先保存会话数据，立即结束扫码流程
   const sfile = sessionFileFor(targetId);
   fs.writeFileSync(sfile, JSON.stringify({ savedAt: now, cookies }, null, 2), { mode: 0o600 });
   db.prepare(
     `UPDATE accounts
         SET platform = ?, uid = ?, nickname = ?, avatar = ?, status = 'active',
-            session_file = ?, last_login_at = ?, last_error = NULL, collect_status = 'idle'
+            session_file = ?, last_login_at = ?, last_error = NULL, collect_status = 'running'
       WHERE id = ?`
   ).run(platform, uid || null, nickname, avatar, sfile, now, targetId);
 
-  try {
-    await collectForAccount(targetId);
-  } catch (err) {
-    console.error('[collect] after login failed:', err?.message || err);
-    if (session) session.error = err?.message || '数据采集失败';
-  }
+  // 2. 处罚/举报数据放到后台采集，不阻塞扫码登录；前端通过轮询账号状态获取采集结果
+  collectForAccount(targetId).catch((err) => {
+    console.error('[collect] background after login failed:', err?.message || err);
+  });
 }
 
 function beginLogin(accountId, userId) {

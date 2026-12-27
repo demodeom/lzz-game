@@ -704,17 +704,17 @@ const loginSessions = new Map(); // accountId -> session
 
 async function finishLogin(s, jar, result, onSuccess) {
   s.state = 'collecting';
-  s.message = '扫码成功，正在完成登录并采集数据…';
+  s.message = '扫码成功，正在完成登录…';
   s.qrDataUrl = null;
   try {
     if (onSuccess) await onSuccess({ me: result.me, cookies: jar.toJSON(), session: s });
   } catch (err) {
     console.error('[gamesafe] onSuccess error:', err);
-    s.error = err?.message || '数据采集失败';
+    s.error = err?.message || '保存会话失败';
   }
   if (s.stopped) return;
   s.state = 'success';
-  s.message = s.error ? `登录成功，但数据采集失败：${s.error}` : '登录成功，数据采集完成';
+  s.message = s.error ? `登录成功，但保存会话失败：${s.error}` : '登录成功，正在后台采集数据…';
   s.finishedAt = Date.now();
 }
 

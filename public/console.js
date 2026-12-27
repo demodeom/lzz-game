@@ -438,9 +438,9 @@
     } else if (st === 'exchanging' || st === 'collecting') {
       qrOverlay.hidden = false;
       qrOverlay.classList.remove('static');
-      qrOverlayText.textContent = login.message || '正在完成登录并采集数据…';
+      qrOverlayText.textContent = login.message || '正在完成登录…';
       qrStatus.className = 'qr-status info';
-      qrStatus.textContent = login.message || '正在完成登录并采集数据…';
+      qrStatus.textContent = login.message || '正在完成登录…';
     }
   }
 
@@ -469,7 +469,7 @@
       // 服务端已无该登录会话（完成、取消或服务重启）
       if (account && account.status === 'active') {
         closeQr();
-        toast('登录成功，数据采集完成');
+        toast('登录成功，正在后台采集数据…');
         await refreshAccounts().catch(() => {});
       } else {
         qrLoading.hidden = true;
@@ -488,7 +488,7 @@
 
     if (login.state === 'success') {
       closeQr();
-      toast(login.error ? `登录成功，但采集失败：${login.error}` : '登录成功，数据采集完成');
+      toast(login.error ? `登录成功，但保存会话失败：${login.error}` : '登录成功，正在后台采集数据…');
       await refreshAccounts().catch(() => {});
       if (state.view === 'detail') await loadDetail().catch(() => {});
       return;
@@ -693,11 +693,26 @@
       wrap.append(
         emptyBlock(
           '等待扫码登录',
-          '完成扫码登录后会自动采集处罚查询和举报查询数据。',
+          '完成扫码登录后会先保存会话，后台自动采集处罚查询和举报查询数据。',
           el('div', { class: 'empty-actions' }, el('button', { class: 'btn primary', type: 'button', text: '显示二维码', onclick: () => openQr(account.id) }))
         )
       );
       return;
+    }
+
+    if (account.collectStatus === 'running') {
+      wrap.append(
+        el(
+          'div',
+          { class: 'banner info' },
+          el(
+            'div',
+            {},
+            el('strong', { text: '正在后台采集数据' }),
+            el('div', { text: '处罚查询与举报查询数据会在采集完成后自动刷新显示。' })
+          )
+        )
+      );
     }
 
     if (account.status === 'expired' || account.lastError) {
@@ -722,7 +737,11 @@
 
   function renderPunish(wrap, punish) {
     if (!punish) {
-      wrap.append(emptyBlock('暂无处罚数据', '点击「立即采集」从游戏安全中心获取处罚查询数据。'));
+      if (state.detail.account && state.detail.account.collectStatus === 'running') {
+        wrap.append(el('div', { class: 'loading-block' }, el('span', { class: 'spinner dark' }), '正在后台采集处罚数据…'));
+      } else {
+        wrap.append(emptyBlock('暂无处罚数据', '点击「立即采集」从游戏安全中心获取处罚查询数据。'));
+      }
       return;
     }
     const active = Array.isArray(punish.active) ? punish.active : [];
@@ -790,7 +809,11 @@
 
   function renderReport(wrap, report) {
     if (!report) {
-      wrap.append(emptyBlock('暂无举报数据', '点击「立即采集」从游戏安全中心获取举报查询数据。'));
+      if (state.detail.account && state.detail.account.collectStatus === 'running') {
+        wrap.append(el('div', { class: 'loading-block' }, el('span', { class: 'spinner dark' }), '正在后台采集举报数据…'));
+      } else {
+        wrap.append(emptyBlock('暂无举报数据', '点击「立即采集」从游戏安全中心获取举报查询数据。'));
+      }
       return;
     }
     const items = Array.isArray(report.items) ? report.items : [];

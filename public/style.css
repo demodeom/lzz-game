@@ -765,6 +765,12 @@ a {
   border: 1px solid #f2dcae;
 }
 
+.banner.info {
+  background: var(--blue-soft);
+  color: #14508f;
+  border: 1px solid #c9e0fb;
+}
+
 .data-section {
   background: var(--card);
   border: 1px solid var(--line);

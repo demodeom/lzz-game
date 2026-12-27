@@ -56,6 +56,7 @@
 ### 3. 会话持久化与数据采集（纯 HTTP）
 
 - 登录成功后把 `/me` 返回的 `Set-Cookie`（`uin`/`skey`/`p_skey`/`access_token`/`openid` 等）按账号保存到本地（如 `data/sessions/<id>.json`）
+- 扫码确认后先保存会话并立即结束扫码流程；处罚/举报数据由后台异步采集，前端通过轮询账号状态自动刷新采集结果
 - 之后直接带 cookie 调 `GET /api/proxy/punish_query`、`GET /api/proxy/user_report`，无需浏览器
 - 接口返回 `err === -6` 视为会话失效，标记该账号需要重新扫码
 
