@@ -23,8 +23,8 @@
 
   /* ---------------------------- 工具函数 ---------------------------- */
 
+  const PLATFORMS = ['qq', 'wechat'];
   const PLATFORM_LABEL = { qq: 'QQ', wechat: '微信' };
-  const ACTIVE_LOGIN_STATES = ['starting', 'waiting', 'scanned', 'exchanging', 'collecting'];
 
   function fmtDateTime(value) {
     if (!value) return '—';
@@ -62,7 +62,6 @@
     const map = {
       active: ['正常', 'pill green'],
       expired: ['会话失效', 'pill red'],
-      pending: ['等待扫码', 'pill amber'],
     };
     const [text, cls] = map[account.status] || [account.status || '未知', 'pill gray'];
     return el('span', { class: cls, text });
@@ -141,18 +140,23 @@
     listTimer: null,
     view: 'list',
     detail: { id: null, tab: 'punish', data: null, sig: '', timer: null, loading: false },
-    qr: { accountId: null, version: -1, timer: null, open: false, lastQrVersion: -1 },
+    qr: {
+      sessionId: null,
+      platform: 'qq',
+      mode: 'add', // add | relogin
+      targetAccountId: null,
+      version: -1,
+      timer: null,
+      open: false,
+      lastQrVersion: -1,
+      switching: false,
+    },
   };
 
   /* ---------------------------- 列表 ---------------------------- */
 
   function hasRunningAccount() {
-    return state.accounts.some(
-      (a) =>
-        (a.loginState && ACTIVE_LOGIN_STATES.includes(a.loginState)) ||
-        a.collectStatus === 'running' ||
-        a.collectStatus === 'idle' && a.loginState === null && a.status === 'pending'
-    );
+    return state.accounts.some((a) => a.collectStatus === 'running');
   }
 
   function scheduleListPoll() {
@@ -195,13 +199,12 @@
           el(
             'p',
             { class: 'muted' },
-            '点击右上角「添加 QQ 账号」或「添加微信账号」，使用手机扫码登录。登录成功后会自动采集「处罚查询」和「举报查询」数据。'
+            '点击右上角「添加账号」，选择 QQ 或微信并扫码登录。登录成功后会自动采集「处罚查询」和「举报查询」数据。'
           ),
           el(
             'div',
             { class: 'empty-actions' },
-            el('button', { class: 'btn qq', type: 'button', text: '＋ 添加 QQ 账号', onclick: () => addAccount('qq') }),
-            el('button', { class: 'btn wechat', type: 'button', text: '＋ 添加微信账号', onclick: () => addAccount('wechat') })
+            el('button', { class: 'btn primary', type: 'button', text: '＋ 添加账号', onclick: () => addAccount() })
           )
         )
       );
@@ -214,34 +217,19 @@
   }
 
   function renderAccountCard(account) {
-    const loginRunning = account.loginState && ACTIVE_LOGIN_STATES.includes(account.loginState);
-    const pending = account.status === 'pending';
-
     const actions = el('div', { class: 'card-actions' });
-    if (pending) {
-      if (loginRunning) {
-        actions.append(
-          el('button', { class: 'btn primary small', type: 'button', text: '显示二维码', onclick: () => openQr(account.id) })
-        );
-      } else {
-        actions.append(
-          el('button', { class: 'btn primary small', type: 'button', text: '重新获取二维码', onclick: (e) => relogin(account.id, e) })
-        );
-      }
-    } else {
-      actions.append(
-        el('button', { class: 'btn primary small', type: 'button', text: '查看数据', onclick: () => openDetail(account.id) })
-      );
-      actions.append(
-        el('button', {
-          class: 'btn ghost small',
-          type: 'button',
-          text: account.collectStatus === 'running' ? '采集中…' : '立即采集',
-          disabled: account.collectStatus === 'running',
-          onclick: (e) => collectNow(account.id, e),
-        })
-      );
-    }
+    actions.append(
+      el('button', { class: 'btn primary small', type: 'button', text: '查看数据', onclick: () => openDetail(account.id) })
+    );
+    actions.append(
+      el('button', {
+        class: 'btn ghost small',
+        type: 'button',
+        text: account.collectStatus === 'running' ? '采集中…' : '立即采集',
+        disabled: account.collectStatus === 'running',
+        onclick: (e) => collectNow(account.id, e),
+      })
+    );
     actions.append(
       el('button', { class: 'btn ghost small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) })
     );
@@ -252,7 +240,7 @@
     const meta = el(
       'div',
       { class: 'card-meta' },
-      el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '账号' }), el('span', { text: account.uid || '扫码后获取' })),
+      el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '账号' }), el('span', { text: account.uid || '—' })),
       el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '登录时间' }), el('span', { text: fmtDateTime(account.lastLoginAt) })),
       el('div', { class: 'meta-row' }, el('span', { class: 'meta-label', text: '最近采集' }), el('span', { text: fmtDateTime(account.lastCollectAt) })),
       el(
@@ -284,7 +272,7 @@
         el(
           'div',
           { class: 'card-title' },
-          el('div', { class: 'card-name', text: account.nickname || (pending ? `${PLATFORM_LABEL[account.platform]} 账号` : '未命名账号') }),
+          el('div', { class: 'card-name', text: account.nickname || `${PLATFORM_LABEL[account.platform]} 账号` }),
           el('div', { class: 'card-tags' }, platformBadge(account.platform), statusPill(account))
         )
       ),
@@ -296,14 +284,8 @@
 
   /* ---------------------------- 操作 ---------------------------- */
 
-  async function addAccount(platform) {
-    try {
-      const { account } = await api('/api/accounts', { method: 'POST', body: { platform } });
-      await refreshAccounts().catch(() => {});
-      openQr(account.id);
-    } catch (err) {
-      toast(err.message || '添加账号失败');
-    }
+  async function addAccount() {
+    await openAddQr('qq');
   }
 
   async function collectNow(accountId, ev) {
@@ -323,20 +305,14 @@
 
   async function relogin(accountId, ev) {
     if (ev) ev.stopPropagation();
-    try {
-      await api(`/api/accounts/${accountId}/relogin`, { method: 'POST' });
-      await refreshAccounts().catch(() => {});
-      openQr(accountId);
-    } catch (err) {
-      toast(err.message || '重新获取二维码失败');
-    }
+    await openReloginQr(accountId);
   }
 
   async function removeAccount(accountId) {
     if (!confirm('确定删除该账号吗？本地保存的会话和采集数据会一并删除。')) return;
     try {
       await api(`/api/accounts/${accountId}`, { method: 'DELETE' });
-      if (state.qr.accountId === accountId) closeQr();
+      if (state.qr.open && state.qr.targetAccountId === accountId) closeQr();
       toast('已删除');
       await refreshAccounts().catch(() => {});
       if (state.view === 'detail' && state.detail.id === accountId) backToList();
@@ -357,6 +333,7 @@
   const qrRetryBtn = $('#qrRetryBtn');
   const qrTitle = $('#qrTitle');
   const qrSub = $('#qrSub');
+  const qrTabs = $('#qrTabs');
 
   function qrResetUI() {
     qrImg.hidden = true;
@@ -370,21 +347,67 @@
     qrStatus.textContent = '正在获取二维码…';
   }
 
-  function openQr(accountId) {
-    const account = state.accounts.find((a) => a.id === accountId);
-    const platform = account?.platform || 'qq';
-    state.qr.accountId = accountId;
-    state.qr.version = -1;
-    state.qr.lastQrVersion = -1;
-    state.qr.open = true;
+  function applyQrPlatformUI() {
+    const platform = state.qr.platform;
     qrTitle.textContent = platform === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录';
     qrSub.textContent =
       platform === 'wechat'
         ? '打开微信「扫一扫」，扫描下方二维码并在手机上确认登录'
         : '打开手机 QQ「扫一扫」，扫描下方二维码并在手机上确认登录';
+    qrTabs.hidden = state.qr.mode !== 'add';
+    qrTabs.querySelectorAll('.qr-tab').forEach((tab) => {
+      tab.classList.toggle('active', tab.dataset.platform === platform);
+    });
+  }
+
+  function setQrPlatformBusy(busy) {
+    state.qr.switching = busy;
+    qrTabs.querySelectorAll('.qr-tab').forEach((tab) => {
+      tab.disabled = busy;
+    });
+  }
+
+  function openQrModal(platform) {
+    state.qr.platform = PLATFORMS.includes(platform) ? platform : 'qq';
+    state.qr.open = true;
+    applyQrPlatformUI();
     qrResetUI();
     qrModal.hidden = false;
-    scheduleQrPoll(0);
+  }
+
+  async function createLoginSession(platform, targetAccountId) {
+    const url = targetAccountId ? `/api/accounts/${targetAccountId}/relogin` : '/api/login-sessions';
+    const res = await api(url, {
+      method: 'POST',
+      body: targetAccountId ? undefined : { platform },
+    });
+    return res.sessionId;
+  }
+
+  /** 为当前弹窗创建扫码会话（新添加不写库；重新扫码针对已有账号） */
+  async function startQrSession() {
+    const platform = state.qr.platform;
+    const targetAccountId = state.qr.mode === 'relogin' ? state.qr.targetAccountId : null;
+    const token = (state.qr.reqToken = (state.qr.reqToken || 0) + 1);
+    state.qr.version = -1;
+    state.qr.lastQrVersion = -1;
+    try {
+      const sessionId = await createLoginSession(platform, targetAccountId);
+      // 弹窗可能已关闭、已切换平台或已重新请求，丢弃过期结果
+      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform) {
+        api(`/api/login-sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
+        return;
+      }
+      state.qr.sessionId = sessionId;
+      scheduleQrPoll(0);
+    } catch (err) {
+      if (state.qr.reqToken !== token || !state.qr.open || state.qr.platform !== platform) return;
+      qrLoading.hidden = true;
+      qrOverlay.hidden = true;
+      qrRetryBtn.hidden = false;
+      qrStatus.className = 'qr-status error';
+      qrStatus.textContent = err.message || '获取二维码失败';
+    }
   }
 
   function stopQrPoll() {
@@ -392,18 +415,66 @@
     state.qr.timer = null;
   }
 
+  function dropQrSession() {
+    stopQrPoll();
+    state.qr.reqToken = (state.qr.reqToken || 0) + 1;
+    const sid = state.qr.sessionId;
+    state.qr.sessionId = null;
+    state.qr.version = -1;
+    state.qr.lastQrVersion = -1;
+    if (sid) api(`/api/login-sessions/${sid}/stop`, { method: 'POST' }).catch(() => {});
+  }
+
+  async function openAddQr(platform) {
+    state.qr.mode = 'add';
+    state.qr.targetAccountId = null;
+    state.qr.platform = PLATFORMS.includes(platform) ? platform : 'qq';
+    dropQrSession();
+    openQrModal(state.qr.platform);
+    await startQrSession();
+  }
+
+  async function openReloginQr(accountId) {
+    const account = state.accounts.find((a) => a.id === accountId);
+    state.qr.mode = 'relogin';
+    state.qr.targetAccountId = accountId;
+    state.qr.platform = account?.platform || 'qq';
+    dropQrSession();
+    openQrModal(state.qr.platform);
+    await startQrSession();
+  }
+
   function closeQr() {
     state.qr.open = false;
-    state.qr.accountId = null;
-    stopQrPoll();
+    state.qr.targetAccountId = null;
+    dropQrSession();
     qrModal.hidden = true;
     qrImg.removeAttribute('src');
   }
 
   function scheduleQrPoll(delay) {
     stopQrPoll();
-    if (!state.qr.open || !state.qr.accountId) return;
+    if (!state.qr.open || !state.qr.sessionId) return;
     state.qr.timer = setTimeout(pollQr, delay);
+  }
+
+  async function switchQrPlatform(platform) {
+    if (!PLATFORMS.includes(platform) || state.qr.switching) return;
+    if (state.qr.mode === 'relogin') {
+      // 重新扫码的账号平台是固定的，不支持切换
+      return;
+    }
+    if (state.qr.platform === platform && state.qr.sessionId) return;
+    setQrPlatformBusy(true);
+    dropQrSession();
+    state.qr.platform = platform;
+    applyQrPlatformUI();
+    qrResetUI();
+    try {
+      await startQrSession();
+    } finally {
+      setQrPlatformBusy(false);
+    }
   }
 
   function applyQrLogin(login) {
@@ -445,13 +516,13 @@
   }
 
   async function pollQr() {
-    if (!state.qr.open || !state.qr.accountId) return;
-    const accountId = state.qr.accountId;
+    if (!state.qr.open || !state.qr.sessionId) return;
+    const sessionId = state.qr.sessionId;
     let data;
     try {
-      data = await api(`/api/accounts/${accountId}/login?qrVersion=${state.qr.version}`);
+      data = await api(`/api/login-sessions/${sessionId}?qrVersion=${state.qr.version}`);
     } catch (err) {
-      if (state.qr.open && state.qr.accountId === accountId) {
+      if (state.qr.open && state.qr.sessionId === sessionId) {
         qrLoading.hidden = true;
         qrOverlay.hidden = true;
         qrRetryBtn.hidden = false;
@@ -460,37 +531,27 @@
       }
       return;
     }
-    if (!state.qr.open || state.qr.accountId !== accountId) return;
+    if (!state.qr.open || state.qr.sessionId !== sessionId) return;
 
     const login = data.login;
-    const account = data.account;
 
     if (!login) {
-      // 服务端已无该登录会话（完成、取消或服务重启）
-      if (account && account.status === 'active') {
-        closeQr();
-        toast('登录成功，正在后台采集数据…');
-        await refreshAccounts().catch(() => {});
-      } else {
-        qrLoading.hidden = true;
-        qrOverlay.hidden = true;
-        qrRetryBtn.hidden = false;
-        qrStatus.className = 'qr-status error';
-        qrStatus.textContent = '登录会话已结束，请重新获取二维码';
-        await refreshAccounts().catch(() => {});
-      }
+      // 服务端已无该登录会话（被停止或服务重启）
+      qrLoading.hidden = true;
+      qrOverlay.hidden = true;
+      qrRetryBtn.hidden = false;
+      qrStatus.className = 'qr-status error';
+      qrStatus.textContent = '登录会话已结束，请重新获取二维码';
       return;
     }
 
-    if (login.resultAccountId && login.resultAccountId !== state.qr.accountId) {
-      state.qr.accountId = login.resultAccountId;
-    }
-
     if (login.state === 'success') {
+      const isRelogin = state.qr.mode === 'relogin';
+      const resultAccountId = login.resultAccountId || null;
       closeQr();
       toast(login.error ? `登录成功，但保存会话失败：${login.error}` : '登录成功，正在后台采集数据…');
       await refreshAccounts().catch(() => {});
-      if (state.view === 'detail') await loadDetail().catch(() => {});
+      if (isRelogin && state.view === 'detail') await loadDetail().catch(() => {});
       return;
     }
 
@@ -500,7 +561,6 @@
       qrRetryBtn.hidden = false;
       qrStatus.className = 'qr-status error';
       qrStatus.textContent = login.error || login.message || '登录失败，请重试';
-      await refreshAccounts().catch(() => {});
       return;
     }
 
@@ -509,22 +569,17 @@
     scheduleQrPoll(login.state === 'waiting' ? 700 : 500);
   }
 
+  qrTabs.addEventListener('click', (ev) => {
+    const tab = ev.target.closest('.qr-tab');
+    if (!tab || tab.disabled) return;
+    switchQrPlatform(tab.dataset.platform);
+  });
+
   qrRetryBtn.addEventListener('click', async () => {
-    const id = state.qr.accountId;
-    if (!id) return;
+    if (!state.qr.open) return;
+    dropQrSession();
     qrResetUI();
-    try {
-      await api(`/api/accounts/${id}/relogin`, { method: 'POST' });
-      state.qr.version = -1;
-      state.qr.lastQrVersion = -1;
-      scheduleQrPoll(300);
-      refreshAccounts().catch(() => {});
-    } catch (err) {
-      qrLoading.hidden = true;
-      qrRetryBtn.hidden = false;
-      qrStatus.className = 'qr-status error';
-      qrStatus.textContent = err.message || '重新获取二维码失败';
-    }
+    await startQrSession();
   });
 
   $('#qrCloseBtn').addEventListener('click', closeQr);
@@ -619,28 +674,18 @@
     const head = $('#detailHead');
     if (!account) return;
     head.textContent = '';
-    const pending = account.status === 'pending';
-    const loginRunning = account.loginState && ACTIVE_LOGIN_STATES.includes(account.loginState);
 
     const actions = el('div', { class: 'detail-actions' });
-    if (pending) {
-      if (loginRunning) {
-        actions.append(el('button', { class: 'btn primary small', type: 'button', text: '显示二维码', onclick: () => openQr(account.id) }));
-      } else {
-        actions.append(el('button', { class: 'btn primary small', type: 'button', text: '重新获取二维码', onclick: (e) => relogin(account.id, e) }));
-      }
-    } else {
-      actions.append(
-        el('button', {
-          class: 'btn primary small',
-          type: 'button',
-          text: account.collectStatus === 'running' ? '采集中…' : '立即采集',
-          disabled: account.collectStatus === 'running',
-          onclick: (e) => collectNow(account.id, e),
-        })
-      );
-      actions.append(el('button', { class: 'btn ghost small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) }));
-    }
+    actions.append(
+      el('button', {
+        class: 'btn primary small',
+        type: 'button',
+        text: account.collectStatus === 'running' ? '采集中…' : '立即采集',
+        disabled: account.collectStatus === 'running',
+        onclick: (e) => collectNow(account.id, e),
+      })
+    );
+    actions.append(el('button', { class: 'btn ghost small', type: 'button', text: '重新扫码', onclick: (e) => relogin(account.id, e) }));
     actions.append(el('button', { class: 'btn danger-ghost small', type: 'button', text: '删除', onclick: () => removeAccount(account.id) }));
 
     head.append(
@@ -688,17 +733,6 @@
     const data = state.detail.data;
     if (!account || !data) return;
     wrap.textContent = '';
-
-    if (account.status === 'pending') {
-      wrap.append(
-        emptyBlock(
-          '等待扫码登录',
-          '完成扫码登录后会先保存会话，后台自动采集处罚查询和举报查询数据。',
-          el('div', { class: 'empty-actions' }, el('button', { class: 'btn primary', type: 'button', text: '显示二维码', onclick: () => openQr(account.id) }))
-        )
-      );
-      return;
-    }
 
     if (account.collectStatus === 'running') {
       wrap.append(
@@ -856,8 +890,7 @@
 
   /* ---------------------------- 顶栏与启动 ---------------------------- */
 
-  $('#addQqBtn').addEventListener('click', () => addAccount('qq'));
-  $('#addWxBtn').addEventListener('click', () => addAccount('wechat'));
+  $('#addBtn').addEventListener('click', () => addAccount());
 
   $('#logoutBtn').addEventListener('click', async () => {
     try {

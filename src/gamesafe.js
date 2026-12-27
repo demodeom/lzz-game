@@ -700,18 +700,27 @@ async function runWechatLogin(s, { onSuccess } = {}) {
 /* 登录会话管理                                                        */
 /* ------------------------------------------------------------------ */
 
-const loginSessions = new Map(); // accountId -> session
+const loginSessions = new Map(); // loginId(sessionId) -> session
+const LOGIN_SESSION_KEEP_MS = 10 * 60 * 1000;
+
+function pruneLoginSessions(now = Date.now()) {
+  for (const [id, s] of loginSessions) {
+    if (s.finishedAt && now - s.finishedAt > LOGIN_SESSION_KEEP_MS) loginSessions.delete(id);
+  }
+}
 
 async function finishLogin(s, jar, result, onSuccess) {
   s.state = 'collecting';
   s.message = '扫码成功，正在完成登录…';
   s.qrDataUrl = null;
+  let ret = null;
   try {
-    if (onSuccess) await onSuccess({ me: result.me, cookies: jar.toJSON(), session: s });
+    if (onSuccess) ret = await onSuccess({ me: result.me, cookies: jar.toJSON(), session: s });
   } catch (err) {
     console.error('[gamesafe] onSuccess error:', err);
     s.error = err?.message || '保存会话失败';
   }
+  if (!s.resultAccountId && ret && ret.accountId) s.resultAccountId = ret.accountId;
   if (s.stopped) return;
   s.state = 'success';
   s.message = s.error ? `登录成功，但保存会话失败：${s.error}` : '登录成功，正在后台采集数据…';
@@ -729,12 +738,14 @@ export const __internals = {
   getGtk,
 };
 
-export function startLogin(accountId, platform, { userId, onSuccess, onFailure } = {}) {
-  stopLogin(accountId);
+export function startLogin(loginId, platform, { userId, onSuccess, onFailure, targetAccountId = null } = {}) {
+  pruneLoginSessions();
+  stopLogin(loginId);
   const s = {
-    accountId,
+    loginId,
     userId,
     platform,
+    targetAccountId: targetAccountId || null,
     state: 'starting',
     message: '正在获取二维码…',
     qrDataUrl: null,
@@ -748,7 +759,7 @@ export function startLogin(accountId, platform, { userId, onSuccess, onFailure }
   s.stop = () => {
     s.stopped = true;
   };
-  loginSessions.set(accountId, s);
+  loginSessions.set(loginId, s);
 
   const fail = (state, message) => {
     if (s.stopped) return;
@@ -775,16 +786,17 @@ export function startLogin(accountId, platform, { userId, onSuccess, onFailure }
   return s;
 }
 
-export function getLoginSession(accountId) {
-  return loginSessions.get(accountId) || null;
+export function getLoginSession(loginId) {
+  pruneLoginSessions();
+  return loginSessions.get(loginId) || null;
 }
 
-export function stopLogin(accountId) {
-  const s = loginSessions.get(accountId);
+export function stopLogin(loginId) {
+  const s = loginSessions.get(loginId);
   if (s) {
     s.stopped = true;
     s.qrDataUrl = null;
-    loginSessions.delete(accountId);
+    loginSessions.delete(loginId);
   }
 }
 
@@ -795,7 +807,7 @@ export function publicLogin(s, sinceVersion) {
     message: s.message,
     qrVersion: s.qrVersion,
     error: s.error || null,
-    resultAccountId: s.resultAccountId || s.accountId,
+    resultAccountId: s.resultAccountId || null,
   };
   if (s.qrDataUrl && Number(sinceVersion) !== s.qrVersion) out.qrDataUrl = s.qrDataUrl;
   return out;

@@ -29,8 +29,7 @@
           <p class="muted">已添加的 QQ / 微信账号</p>
         </div>
         <div class="page-actions">
-          <button class="btn qq" id="addQqBtn" type="button"><span class="plus">＋</span> 添加 QQ 账号</button>
-          <button class="btn wechat" id="addWxBtn" type="button"><span class="plus">＋</span> 添加微信账号</button>
+          <button class="btn primary" id="addBtn" type="button"><span class="plus">＋</span> 添加账号</button>
         </div>
       </div>
       <div id="accounts" class="accounts"></div>
@@ -52,6 +51,10 @@
       <button class="modal-close" id="qrCloseBtn" type="button" aria-label="关闭">×</button>
       <h2 id="qrTitle">扫码登录</h2>
       <p class="qr-sub" id="qrSub"></p>
+      <div class="qr-tabs" id="qrTabs" role="tablist">
+        <button class="qr-tab active" data-platform="qq" type="button">QQ</button>
+        <button class="qr-tab" data-platform="wechat" type="button">微信</button>
+      </div>
       <div class="qr-box">
         <div class="qr-loading" id="qrLoading">
           <span class="spinner"></span>

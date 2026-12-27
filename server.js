@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, nowIso, ROOT, SESSION_DIR, COLLECTION_DIR } from './src/db.js';
@@ -131,7 +132,6 @@ function normalizeAvatar(url) {
 
 function toAccountDTO(row) {
   if (!row) return null;
-  const s = getLoginSession(row.id);
   return {
     id: row.id,
     platform: row.platform,
@@ -147,7 +147,6 @@ function toAccountDTO(row) {
     reportCount: row.report_count || 0,
     createdAt: row.created_at,
     hasSession: !!row.session_file && fs.existsSync(row.session_file),
-    loginState: s ? s.state : null,
   };
 }
 
@@ -279,24 +278,40 @@ function collectForAccount(accountId) {
 /* 登录成功处理                                                        */
 /* ------------------------------------------------------------------ */
 
-async function handleLoginSuccess(accountId, userId, me, cookies, session) {
+/**
+ * 扫码登录成功后才落地本地记录：
+ *  - 新添加：按 platform + uid 去重，不存在则新建账号
+ *  - 重新扫码：优先复用传入的 targetAccountId；若扫出的 uid 已存在于其它记录，则合并到已有记录
+ */
+function handleLoginSuccess(userId, targetAccountId, me, cookies, session) {
   const platform = String(me.login_type || '').toUpperCase() === 'WX' ? 'wechat' : 'qq';
   const uid = String(me.nickname ?? me.uin ?? me.openid ?? '').trim();
   const nickname = String(me.nickname ?? '').trim() || uid || null;
   const avatar = normalizeAvatar(me.head_url || me.headimg || null);
   const now = nowIso();
 
-  let targetId = accountId;
+  let targetId = targetAccountId || null;
   if (uid) {
     const dup = db
       .prepare('SELECT id FROM accounts WHERE user_id = ? AND platform = ? AND uid = ? AND id <> ?')
-      .get(userId, platform, uid, accountId);
-    if (dup) {
-      targetId = dup.id;
-      cleanupAccountFiles(accountId);
-      db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
-      if (session) session.resultAccountId = targetId;
+      .get(userId, platform, uid, targetId || 0);
+    if (dup) targetId = dup.id;
+  }
+
+  if (targetId) {
+    // 重扫目标账号扫出了另一个已存在的账号：删除原目标记录，合并到已有账号
+    if (targetAccountId && targetId !== targetAccountId) {
+      cleanupAccountFiles(targetAccountId);
+      db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(targetAccountId, userId);
     }
+  } else {
+    const info = db
+      .prepare(
+        `INSERT INTO accounts (user_id, platform, uid, nickname, avatar, status, collect_status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'active', 'running', ?)`
+      )
+      .run(userId, platform, uid || null, nickname, avatar, now);
+    targetId = Number(info.lastInsertRowid);
   }
 
   // 1. 先保存会话数据，立即结束扫码流程
@@ -306,37 +321,30 @@ async function handleLoginSuccess(accountId, userId, me, cookies, session) {
     `UPDATE accounts
         SET platform = ?, uid = ?, nickname = ?, avatar = ?, status = 'active',
             session_file = ?, last_login_at = ?, last_error = NULL, collect_status = 'running'
-      WHERE id = ?`
-  ).run(platform, uid || null, nickname, avatar, sfile, now, targetId);
+      WHERE id = ? AND user_id = ?`
+  ).run(platform, uid || null, nickname, avatar, sfile, now, targetId, userId);
+
+  if (session) session.resultAccountId = targetId;
 
   // 2. 处罚/举报数据放到后台采集，不阻塞扫码登录；前端通过轮询账号状态获取采集结果
   collectForAccount(targetId).catch((err) => {
     console.error('[collect] background after login failed:', err?.message || err);
   });
+
+  return { accountId: targetId };
 }
 
-function beginLogin(accountId, userId) {
-  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
-  if (!row) throw new Error('账号不存在');
-  db.prepare("UPDATE accounts SET status = 'pending', collect_status = 'idle', last_error = NULL WHERE id = ?").run(
-    accountId
-  );
-  const session = startLogin(accountId, row.platform, {
+function startAccountLogin(userId, platform, targetAccountId) {
+  // 扫码未完成（关闭弹窗、切换平台、重新获取二维码或服务重启）时不会写入数据库记录
+  const sessionId = crypto.randomUUID();
+  startLogin(sessionId, platform, {
     userId,
-    onSuccess: async ({ me, cookies, session: s }) => {
-      await handleLoginSuccess(accountId, userId, me, cookies, s);
-    },
-    onFailure: (s) => {
-      // 扫码超时/失败：保留 pending 状态，前端可一键重新获取二维码
-      const msg = s.state === 'expired' ? '二维码已过期，请重新获取二维码' : s.error || '登录失败，请重试';
-      db.prepare("UPDATE accounts SET status = 'pending', last_error = ? WHERE id = ? AND status = 'pending'").run(
-        msg,
-        accountId
-      );
+    targetAccountId: targetAccountId || null,
+    onSuccess: ({ me, cookies, session: s }) => {
+      return handleLoginSuccess(userId, targetAccountId || null, me, cookies, s);
     },
   });
-  session.userId = userId;
-  return session;
+  return sessionId;
 }
 
 /* ------------------------------------------------------------------ */
@@ -348,53 +356,47 @@ app.get('/api/accounts', requireAuth, (req, res) => {
   res.json({ accounts: rows.map(toAccountDTO) });
 });
 
-app.post('/api/accounts', requireAuth, (req, res) => {
+// 扫码登录会话：扫码成功前不写数据库、不产生账号记录
+app.post('/api/login-sessions', requireAuth, (req, res) => {
   const platform = req.body?.platform;
   if (!PLATFORMS.includes(platform)) {
     return res.status(400).json({ error: 'platform 仅支持 qq 或 wechat' });
   }
-  const info = db
-    .prepare(
-      "INSERT INTO accounts (user_id, platform, status, collect_status, created_at) VALUES (?, ?, 'pending', 'idle', ?)"
-    )
-    .run(req.user.id, platform, nowIso());
-  const id = Number(info.lastInsertRowid);
-  beginLogin(id, req.user.id);
-  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
-  res.status(201).json({ account: toAccountDTO(row) });
+  const sessionId = startAccountLogin(req.user.id, platform, null);
+  res.status(201).json({ sessionId, platform });
 });
 
-app.get('/api/accounts/:id/login', requireAuth, (req, res) => {
-  const id = Number(req.params.id);
-  const s = getLoginSession(id);
-  if (s && s.userId === req.user.id) {
-    const targetId = s.resultAccountId || id;
-    const row = db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(targetId, req.user.id);
-    return res.json({
-      login: publicLogin(s, req.query.qrVersion),
-      account: row ? toAccountDTO(row) : null,
-    });
+app.get('/api/login-sessions/:sid', requireAuth, (req, res) => {
+  const s = getLoginSession(req.params.sid);
+  if (!s || s.userId !== req.user.id) {
+    return res.json({ login: null, account: null });
   }
-  const row = getAccountRow(id, req.user.id);
-  if (!row) return res.status(404).json({ error: '账号不存在' });
-  res.json({ login: null, account: toAccountDTO(row) });
+  const targetId = s.resultAccountId || s.targetAccountId || null;
+  const row = targetId
+    ? db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(targetId, req.user.id)
+    : null;
+  res.json({
+    login: publicLogin(s, req.query.qrVersion),
+    account: row ? toAccountDTO(row) : null,
+  });
+});
+
+app.post('/api/login-sessions/:sid/stop', requireAuth, (req, res) => {
+  const s = getLoginSession(req.params.sid);
+  if (s && s.userId === req.user.id) stopLogin(req.params.sid);
+  res.json({ ok: true });
 });
 
 app.post('/api/accounts/:id/relogin', requireAuth, (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
-  beginLogin(row.id, req.user.id);
-  const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id);
-  res.json({ account: toAccountDTO(fresh) });
+  const sessionId = startAccountLogin(req.user.id, row.platform, row.id);
+  res.json({ sessionId, platform: row.platform });
 });
 
 app.post('/api/accounts/:id/collect', requireAuth, async (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
-  const s = getLoginSession(row.id);
-  if (s && ['starting', 'waiting', 'scanned', 'exchanging', 'collecting'].includes(s.state)) {
-    return res.status(409).json({ error: '账号正在扫码登录中，请稍候', code: 'LOGIN_IN_PROGRESS' });
-  }
   if (collectLocks.has(row.id)) {
     return res.status(409).json({ error: '正在采集中，请稍候', code: 'COLLECTING' });
   }
@@ -430,7 +432,6 @@ app.get('/api/accounts/:id/data', requireAuth, (req, res) => {
 app.delete('/api/accounts/:id', requireAuth, (req, res) => {
   const row = getAccountRow(req.params.id, req.user.id);
   if (!row) return res.status(404).json({ error: '账号不存在' });
-  stopLogin(row.id);
   cleanupAccountFiles(row.id);
   db.prepare('DELETE FROM accounts WHERE id = ?').run(row.id);
   res.json({ ok: true });
@@ -453,10 +454,7 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: '服务器内部错误' });
 });
 
-// 服务重启后，未完成的扫码与采集状态复位
-db.prepare(
-  "UPDATE accounts SET status = 'expired', last_error = '服务已重启，请重新扫码登录' WHERE status = 'pending'"
-).run();
+// 服务重启后，未完成的采集状态复位（扫码会话只存在内存中，重启即失效）
 db.prepare("UPDATE accounts SET collect_status = 'idle' WHERE collect_status = 'running'").run();
 
 const server = app.listen(PORT, HOST, () => {
