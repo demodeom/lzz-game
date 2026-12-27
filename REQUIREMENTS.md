@@ -33,14 +33,35 @@
 - 未登录直接请求以上接口均返回 `err: -6`，说明采集必须在已登录的浏览器上下文中进行
 - 本机环境：`/usr/bin/chromium-browser` 可用，可用 Playwright 驱动
 
-## 部署约束与方案（2026-12-27 追加）
+## 无浏览器服务器方案（已确认，2026-12-27）
 
-- 生产环境为服务器，**没有安装浏览器**，不能依赖系统 Chromium
-- 方案：
-  - 使用 `playwright` 完整包自带 Chromium（`npx playwright install chromium`，或用官方 Playwright Docker 镜像），不依赖服务器上的浏览器
-  - 二维码登录阶段才需要无头浏览器；登录成功后保存 cookies（storageState），数据采集直接用 HTTP 请求携带 cookies 调用接口，无需浏览器
-  - 可选：通过 `connectOverCDP` / `BROWSER_WS_ENDPOINT` 连接独立的 browserless / Chromium 容器，或部署在另一台机器上的浏览器，进一步降低主服务资源占用
-  - 会话文件需放在持久化卷（或后续改为加密存储），多实例部署时不能只存本机磁盘
+**结论：不需要浏览器也能拿到二维码、完成登录并采集数据，全流程可纯 HTTP 实现。**
+
+### 1. 二维码获取（纯 HTTP，已验证）
+
+- **QQ**：`GET https://xui.ptlogin2.qq.com/ssl/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=<随机>&daid=383&pt_3rd_aid=101944512&u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump`
+  - 响应即二维码 PNG，响应头 `Set-Cookie: qrsig=...`
+  - 轮询：`GET https://xui.ptlogin2.qq.com/ssl/ptqrlogin?...&ptqrtoken=hash33(qrsig)...`（携带 `qrsig` cookie），返回 `ptuiCB('66'|'67'|'65'|'0', ..., url, ...)`，`'0'` 时 url 中含一次性 code
+- **微信**：`GET https://open.weixin.qq.com/connect/qrconnect?appid=wxc24cbd6a6458e207&scope=snsapi_login&redirect_uri=<gamesafe 回调>&state=wxlogin_1&login_type=jssdk&self_redirect=true&styletype=&sizetype=&bgcolor=&rst=&style=black`
+  - 页面 HTML 中提取 `uuid`，二维码图：`GET https://open.weixin.qq.com/connect/qrcode/<uuid>`
+  - 轮询：`GET https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=<uuid>`，返回 `window.wx_errcode=408|404|405;window.wx_code='...'`，`405` 时 `wx_code` 即一次性 code
+
+### 2. 用 code 换登录态（纯 HTTP）
+
+- 两个平台扫码确认后都跳到 `https://gamesafe.qq.com/login-ui/index.html?cPageName=middle&type=QQ|WX&backUrl=reload&appId=<appId>&code=<code>`
+- 登录层随后请求 `GET https://gamesafe.qq.com/connect?code=<code>&appId=<appId>&atype=QQ|WX` 完成登录并种下 cookie
+- 验证：`GET https://gamesafe.qq.com/me?level=2`
+
+### 3. 会话持久化与数据采集（纯 HTTP）
+
+- 登录成功后把 `/me` 返回的 `Set-Cookie`（`uin`/`skey`/`p_skey`/`access_token`/`openid` 等）按账号保存到本地（如 `data/sessions/<id>.json`）
+- 之后直接带 cookie 调 `GET /api/proxy/punish_query`、`GET /api/proxy/user_report`，无需浏览器
+- 接口返回 `err === -6` 视为会话失效，标记该账号需要重新扫码
+
+### 4. 浏览器驱动的定位
+
+- 开发/本机阶段可用 Playwright + 系统 Chromium 辅助调试；生产环境不依赖浏览器
+- 若后续遇到腾讯风控升级（如需要滑块/设备指纹），再启用可选的 Playwright 内置 Chromium 作为兜底
 
 ## 待确认项
 
