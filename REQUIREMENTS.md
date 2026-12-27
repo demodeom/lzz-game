@@ -33,6 +33,15 @@
 - 未登录直接请求以上接口均返回 `err: -6`，说明采集必须在已登录的浏览器上下文中进行
 - 本机环境：`/usr/bin/chromium-browser` 可用，可用 Playwright 驱动
 
+## 部署约束与方案（2026-12-27 追加）
+
+- 生产环境为服务器，**没有安装浏览器**，不能依赖系统 Chromium
+- 方案：
+  - 使用 `playwright` 完整包自带 Chromium（`npx playwright install chromium`，或用官方 Playwright Docker 镜像），不依赖服务器上的浏览器
+  - 二维码登录阶段才需要无头浏览器；登录成功后保存 cookies（storageState），数据采集直接用 HTTP 请求携带 cookies 调用接口，无需浏览器
+  - 可选：通过 `connectOverCDP` / `BROWSER_WS_ENDPOINT` 连接独立的 browserless / Chromium 容器，或部署在另一台机器上的浏览器，进一步降低主服务资源占用
+  - 会话文件需放在持久化卷（或后续改为加密存储），多实例部署时不能只存本机磁盘
+
 ## 待确认项
 
 - 技术栈与部署方式
