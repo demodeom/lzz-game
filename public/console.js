@@ -238,6 +238,10 @@
     wrap.append(grid);
   }
 
+  function creditNeedsLogin(account) {
+    return !account.hasCreditSession || account.creditStatus === 'expired' || account.creditStatus === 'error';
+  }
+
   function creditSummaryEl(account) {
     const hasScore = account.creditScore !== null && account.creditScore !== undefined;
     const [statusText, statusCls] = creditStatusInfo(account);
@@ -249,14 +253,38 @@
       hasScore ? el('span', { class: 'credit-unit', text: '分' }) : null,
       el('span', { class: `pill ${statusCls}`, text: statusText })
     );
-    const sub = hasScore
-      ? `本次评估时间：${fmtCreditDate(account.creditMtime)}`
-      : account.creditError || '登录腾讯游戏信用后展示信用分与评估时间';
+
+    let sub;
+    if (hasScore) sub = `本次评估时间：${fmtCreditDate(account.creditMtime)}`;
+    else if (account.creditStatus === 'running') sub = '正在获取最新信用分与最近 15 天数据…';
+    else sub = account.creditError || (account.hasCreditSession ? '尚未获取信用分' : '尚未登录腾讯游戏信用');
+
+    let btn = null;
+    if (creditNeedsLogin(account)) {
+      btn = el('button', {
+        class: 'btn primary small',
+        type: 'button',
+        text: account.hasCreditSession ? '重新登录信用分' : '登录腾讯游戏信用',
+        disabled: account.creditStatus === 'running',
+        onclick: (e) => {
+          e.stopPropagation();
+          openCreditQr(account.id);
+        },
+      });
+    } else if (account.hasCreditSession && !hasScore && account.creditStatus !== 'running') {
+      btn = el('button', {
+        class: 'btn ghost small',
+        type: 'button',
+        text: '获取信用分',
+        onclick: (e) => refreshCredit(account.id, e),
+      });
+    }
+
     return el(
       'div',
       { class: 'credit-strip' },
       main,
-      el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub })
+      el('div', { class: 'credit-strip-foot' }, el('div', { class: `credit-sub${hasScore ? '' : ' muted'}`, text: sub }), btn)
     );
   }
 
@@ -883,6 +911,19 @@
     head.textContent = '';
 
     const actions = el('div', { class: 'detail-actions' });
+    if (creditNeedsLogin(account)) {
+      actions.append(
+        el('button', {
+          class: 'btn ghost small',
+          type: 'button',
+          text: account.hasCreditSession ? '重新登录信用分' : '登录信用分',
+          onclick: (e) => {
+            e.stopPropagation();
+            openCreditQr(account.id);
+          },
+        })
+      );
+    }
     actions.append(
       el('button', {
         class: 'btn primary small',

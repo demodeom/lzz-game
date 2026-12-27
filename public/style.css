@@ -690,10 +690,24 @@ a {
   margin-left: auto;
 }
 
+.credit-strip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credit-strip-foot .btn {
+  flex-shrink: 0;
+}
+
 .credit-sub {
   font-size: 12px;
   color: #33405a;
   word-break: break-word;
+  flex: 1 1 auto;
+  min-width: 120px;
 }
 
 .card-actions {
