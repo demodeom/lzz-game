@@ -258,7 +258,7 @@
 
     const columns = [
       ['账号'], ['状态'], ['处罚记录'], ['举报记录'],
-      ['腾讯游戏信用分', 'creditScore'], ['近 7 天信用分变化', 'creditChange7d'], ['穿越火线安全分', 'cfScore'], ['数据更新时间'], ['操作'],
+      ['腾讯游戏信用分', 'creditScore'], ['近 2 天信用分变化', 'creditChange2d'], ['穿越火线安全分', 'cfScore'], ['数据更新时间'], ['操作'],
     ];
     const { key, direction } = state.accountSort;
     const accounts = key ? [...state.accounts].sort((a, b) => {
@@ -391,7 +391,7 @@
   }
 
   function renderAccountRow(account) {
-    const change = account.creditChange7d;
+    const change = account.creditChange2d;
     const changeClass = change > 0 ? 'text-up' : change < 0 ? 'text-down' : '';
     const updatedAt = [account.lastCollectAt, account.creditCollectAt, account.cfCollectAt].filter(Boolean).sort().at(-1);
     const collecting = account.collectStatus === 'running';

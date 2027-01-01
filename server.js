@@ -203,7 +203,7 @@ function readCollection(accountId, kind) {
   }
 }
 
-function creditChange7d(credit) {
+function creditChange2d(credit) {
   if (!Array.isArray(credit?.history)) return null;
   const history = credit.history
     .filter((point) => point?.score != null && String(point.score).trim() !== '')
@@ -219,9 +219,9 @@ function creditChange7d(credit) {
     .sort((a, b) => a.time - b.time);
   const latest = history.at(-1);
   if (!latest) return null;
-  // 使用最近一条历史记录作为窗口终点，取最近 7 个自然日内最早的记录。
-  // 这样即使历史数据只覆盖 3-6 天，也能展示这段已有数据的分数变化。
-  const cutoff = latest.time - 6 * 86400 * 1000;
+  // 使用最近一条历史记录作为窗口终点，取最近 2 个自然日内最早的记录。
+  // 这样即使历史数据只覆盖 1 天，也能展示这段已有数据的分数变化。
+  const cutoff = latest.time - 1 * 86400 * 1000;
   const recent = history.filter((point) => point.time >= cutoff);
   const start = recent[0] || history[0];
   return latest.time > start.time ? latest.score - start.score : null;
@@ -846,7 +846,7 @@ app.get('/api/accounts', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT * FROM accounts WHERE user_id = ? ORDER BY id DESC').all(req.user.id);
   res.json({ accounts: rows.map((row) => ({
     ...toAccountDTO(row),
-    creditChange7d: creditChange7d(readCollection(row.id, 'credit')),
+    creditChange2d: creditChange2d(readCollection(row.id, 'credit')),
   })), refresh: bulkRefreshes.get(req.user.id) ?? null });
 });
 
