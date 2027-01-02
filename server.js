@@ -252,15 +252,15 @@ const PUNISH_LEVELS = {
 
 function accountTags(account, punish) {
   const tags = new Map();
-  const add = (group, label, level) => {
-    if (!tags.has(label)) tags.set(label, { group, label, level });
+  const add = (group, label, level, extra = {}) => {
+    if (!tags.has(label)) tags.set(label, { group, label, level, ...extra });
   };
   if (Number.isFinite(account.cfScore) && account.cfScore < 90) {
-    add('cf', '禁止排位(<90分)', 0);
+    add('cf', '禁止排位(<90分)', 0, { score: account.cfScore });
   }
   if (Number.isFinite(account.creditScore)) {
     const creditTag = CREDIT_TAGS.find((item) => account.creditScore < item.max);
-    if (creditTag) add('credit', creditTag.label, creditTag.level);
+    if (creditTag) add('credit', creditTag.label, creditTag.level, { score: account.creditScore });
   }
   if (punish) {
     // 仅统计当前生效中的处罚
@@ -271,7 +271,15 @@ function accountTags(account, punish) {
       if (!label) continue;
       if (zone && zone !== '全区') continue;
       const group = label.startsWith('排位禁赛') ? 'banMatch' : 'ban';
-      add(group, label, PUNISH_LEVELS[label] ?? 0);
+      const startMs = Number(item.start_stmp) * 1000;
+      const durationMs = Number(item.duration) * 1000;
+      const endAt = Number.isFinite(startMs) && Number.isFinite(durationMs) ? startMs + durationMs : 0;
+      const existing = tags.get(label);
+      if (!existing) {
+        add(group, label, PUNISH_LEVELS[label] ?? 0, { endAt });
+      } else if (endAt > (existing.endAt || 0)) {
+        existing.endAt = endAt;
+      }
     }
   }
   return [...tags.values()];

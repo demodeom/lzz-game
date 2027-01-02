@@ -233,13 +233,30 @@
     const groups = new Map();
     for (const account of accounts) {
       for (const tag of account.tags || []) {
-        if (!groups.has(tag.label)) groups.set(tag.label, { tag, accounts: [] });
-        groups.get(tag.label).accounts.push(account);
+        if (!groups.has(tag.label)) groups.set(tag.label, { tag, accounts: [], maxScore: -Infinity, maxEndAt: -Infinity });
+        const entry = groups.get(tag.label);
+        entry.accounts.push(account);
+        if (Number.isFinite(tag.score)) entry.maxScore = Math.max(entry.maxScore, tag.score);
+        if (Number.isFinite(tag.endAt)) entry.maxEndAt = Math.max(entry.maxEndAt, tag.endAt);
       }
     }
     if (!groups.size) return;
     if (state.activeTag && !groups.has(state.activeTag)) state.activeTag = null;
-    const tagList = [...groups.keys()];
+
+    const GROUP_ORDER = { credit: 0, cf: 1, ban: 2, banMatch: 3 };
+    const compareTags = (a, b) => {
+      const groupDiff = (GROUP_ORDER[a.tag.group] ?? 9) - (GROUP_ORDER[b.tag.group] ?? 9);
+      if (groupDiff) return groupDiff;
+      if (a.tag.group === 'credit') return b.maxScore - a.maxScore || a.tag.level - b.tag.level;
+      if (a.tag.group === 'cf') return b.maxScore - a.maxScore;
+      return b.maxEndAt - a.maxEndAt;
+    };
+    const sortedEntries = [...groups.values()].sort(compareTags);
+    const sortedGroups = new Map();
+    for (const entry of sortedEntries) {
+      if (!sortedGroups.has(entry.tag.group)) sortedGroups.set(entry.tag.group, []);
+      sortedGroups.get(entry.tag.group).push(entry);
+    }
     const visible = state.activeTag ? groups.get(state.activeTag).accounts : accounts;
     const box = el(
       'div',
@@ -248,23 +265,24 @@
       el(
         'div',
         { class: 'tag-group-buttons' },
-        tagList.map((tag) => {
-          const { group, level } = groups.get(tag).tag;
-          return el(
+        [...sortedGroups.entries()].map(([groupName, entries]) => el(
+          'div',
+          { class: `tag-group-cluster tag-cluster-${groupName}` },
+          entries.map(({ tag, accounts: taggedAccounts }) => el(
             'button',
             {
-              class: `tag-group-btn tag-${group} tag-level-${level}${state.activeTag === tag ? ' active' : ''}`,
+              class: `tag-group-btn tag-${tag.group} tag-level-${tag.level}${state.activeTag === tag.label ? ' active' : ''}`,
               type: 'button',
-              'aria-pressed': state.activeTag === tag ? 'true' : 'false',
+              'aria-pressed': state.activeTag === tag.label ? 'true' : 'false',
               onclick: () => {
-                state.activeTag = state.activeTag === tag ? null : tag;
+                state.activeTag = state.activeTag === tag.label ? null : tag.label;
                 renderAccounts();
               },
             },
-            el('span', { class: 'tag-group-name', text: tag }),
-            el('span', { class: 'tag-group-count', text: String(groups.get(tag).accounts.length) })
-          );
-        })
+            el('span', { class: 'tag-group-name', text: tag.label }),
+            el('span', { class: 'tag-group-count', text: String(taggedAccounts.length) })
+          ))
+        ))
       )
     );
     wrap.append(box);

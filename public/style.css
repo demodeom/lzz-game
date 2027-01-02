@@ -968,7 +968,17 @@ html:has(.detail-drawer[open]) {
 .tag-group-buttons {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px 16px;
+}
+
+.tag-group-cluster {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: #fbfcfe;
 }
 
 .tag-group-btn {
