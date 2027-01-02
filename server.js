@@ -263,23 +263,25 @@ function accountTags(account, punish) {
     if (creditTag) add('credit', creditTag.label, creditTag.level, { score: account.creditScore });
   }
   if (punish) {
-    // 仅统计当前生效中的处罚
+    // 仅统计当前生效中的处罚；同一账号存在多个处罚时仅取处罚时间最长的一个
+    let longest = null;
     for (const item of punish.active || []) {
       if (!item) continue;
       const zone = String(item.zone || '');
       const label = punishDurationLabel(item.type, item.duration);
       if (!label) continue;
       if (zone && zone !== '全区') continue;
-      const group = label.startsWith('排位禁赛') ? 'banMatch' : 'ban';
-      const startMs = Number(item.start_stmp) * 1000;
-      const durationMs = Number(item.duration) * 1000;
-      const endAt = Number.isFinite(startMs) && Number.isFinite(durationMs) ? startMs + durationMs : 0;
-      const existing = tags.get(label);
-      if (!existing) {
-        add(group, label, PUNISH_LEVELS[label] ?? 0, { endAt });
-      } else if (endAt > (existing.endAt || 0)) {
-        existing.endAt = endAt;
+      const durationSec = Number(item.duration) || 0;
+      if (!longest || durationSec > longest.durationSec) {
+        const startMs = Number(item.start_stmp) * 1000;
+        const durationMs = durationSec * 1000;
+        const endAt = Number.isFinite(startMs) && Number.isFinite(durationMs) ? startMs + durationMs : 0;
+        longest = { label, durationSec, endAt };
       }
+    }
+    if (longest) {
+      const group = longest.label.startsWith('排位禁赛') ? 'banMatch' : 'ban';
+      add(group, longest.label, PUNISH_LEVELS[longest.label] ?? 0, { endAt: longest.endAt });
     }
   }
   return [...tags.values()];
