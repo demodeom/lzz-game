@@ -72,10 +72,28 @@
         </section>
         <form class="data-section settings-card" id="refreshSchedule">
           <h2 class="section-title">定时更新时间</h2>
-          <p class="muted">服务运行时，每天按北京时间自动采集所有账号的数据。</p>
+          <p class="muted">服务运行时，按北京时间每隔指定天数自动采集所有账号的数据；随机模式下每个账号的更新时间独立随机。</p>
           <div class="settings-actions">
-            <label for="refreshTime">每日</label>
+            <label for="refreshIntervalDays">间隔</label>
+            <input type="number" id="refreshIntervalDays" min="1" max="365" step="1" value="1" required disabled>
+            <label for="refreshIntervalDays">天</label>
+            <label for="refreshMode">更新时间</label>
+            <select id="refreshMode" disabled>
+              <option value="fixed">固定时间</option>
+              <option value="random">随机时间</option>
+            </select>
+          </div>
+          <div class="settings-actions" id="fixedTimeRow">
+            <label for="refreshTime">时间</label>
             <input type="time" id="refreshTime" required value="01:00" disabled>
+          </div>
+          <div class="settings-actions" id="randomTimeRow" hidden>
+            <label for="randomStart">随机范围</label>
+            <input type="time" id="randomStart" required value="00:00" disabled>
+            <span>至</span>
+            <input type="time" id="randomEnd" required value="23:59" disabled>
+          </div>
+          <div class="settings-actions">
             <button class="btn primary" id="saveScheduleBtn" type="submit" disabled>保存</button>
           </div>
         </form>

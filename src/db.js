@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 CREATE TABLE IF NOT EXISTS console_settings (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   refresh_time TEXT NOT NULL DEFAULT '01:00',
+  refresh_mode TEXT NOT NULL DEFAULT 'fixed',
+  refresh_interval_days INTEGER NOT NULL DEFAULT 1,
+  random_start TEXT NOT NULL DEFAULT '00:00',
+  random_end TEXT NOT NULL DEFAULT '23:59',
   last_refresh_day TEXT
 );
 
@@ -69,12 +73,24 @@ CREATE TABLE IF NOT EXISTS accounts (
   cf_session_file TEXT,
   cf_nickname TEXT,
   cf_area_name TEXT,
+  next_refresh_at TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
 `);
+
+// 兼容旧数据库：补充定时更新设置字段
+const settingsColumns = new Set(db.prepare('PRAGMA table_info(console_settings)').all().map((c) => c.name));
+for (const [name, definition] of [
+  ['refresh_mode', "TEXT NOT NULL DEFAULT 'fixed'"],
+  ['refresh_interval_days', 'INTEGER NOT NULL DEFAULT 1'],
+  ['random_start', "TEXT NOT NULL DEFAULT '00:00'"],
+  ['random_end', "TEXT NOT NULL DEFAULT '23:59'"],
+]) {
+  if (!settingsColumns.has(name)) db.exec(`ALTER TABLE console_settings ADD COLUMN ${name} ${definition}`);
+}
 
 // 兼容旧数据库：补充腾讯游戏信用、穿越火线安全分相关字段
 const accountColumns = new Set(db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name));
@@ -92,6 +108,7 @@ for (const [name, definition] of [
   ['cf_session_file', 'TEXT'],
   ['cf_nickname', 'TEXT'],
   ['cf_area_name', 'TEXT'],
+  ['next_refresh_at', 'TEXT'],
 ]) {
   if (!accountColumns.has(name)) db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${definition}`);
 }

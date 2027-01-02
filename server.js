@@ -189,6 +189,7 @@ function toAccountDTO(row) {
     cfNickname: row.cf_nickname || null,
     cfAreaName: row.cf_area_name || null,
     hasCfSession: !!row.cf_session_file && fs.existsSync(row.cf_session_file),
+    nextRefreshAt: row.next_refresh_at || null,
     createdAt: row.created_at,
     hasSession: !!row.session_file && fs.existsSync(row.session_file),
   };
@@ -426,6 +427,8 @@ function collectForAccount(accountId) {
       row.cf_session_file && fs.existsSync(row.cf_session_file) ? collectCfForAccount(accountId) : null,
     ]);
     if (gamesafe.status === 'rejected') throw gamesafe.reason;
+    const fresh = db.prepare('SELECT collect_status FROM accounts WHERE id = ?').get(accountId);
+    if (fresh?.collect_status === 'done') markAccountRefreshSuccess(accountId);
     return gamesafe.value;
   })().finally(() => collectLocks.delete(accountId));
   collectLocks.set(accountId, task);
@@ -552,12 +555,13 @@ function handleLoginSuccess(userId, targetAccountId, me, cookies, session) {
       db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(targetAccountId, userId);
     }
   } else {
+    const settings = getSettings(userId);
     const info = db
       .prepare(
-        `INSERT INTO accounts (user_id, platform, uid, nickname, avatar, status, collect_status, created_at)
-         VALUES (?, ?, ?, ?, ?, 'active', 'running', ?)`
+        `INSERT INTO accounts (user_id, platform, uid, nickname, avatar, status, collect_status, next_refresh_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 'active', 'running', ?, ?)`
       )
-      .run(userId, platform, uid || null, nickname, avatar, now);
+      .run(userId, platform, uid || null, nickname, avatar, generateNextRefreshAt(settings), now);
     targetId = Number(info.lastInsertRowid);
   }
 
@@ -693,7 +697,85 @@ function startCfLoginForAccount(userId, accountId, platform, sessionId = null) {
 /* ------------------------------------------------------------------ */
 
 const bulkRefreshes = new Map();
-const defaultRefreshTime = '01:00';
+const defaultSettings = {
+  refreshTime: '01:00',
+  refreshMode: 'fixed',
+  refreshIntervalDays: 1,
+  randomStart: '00:00',
+  randomEnd: '23:59',
+};
+const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const BEIJING_OFFSET_MS = 8 * 3600 * 1000;
+const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+
+function parseTimeToMinutes(time) {
+  const [hours, minutes] = String(time).split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+function settingsFromRow(row) {
+  if (!row) return { ...defaultSettings };
+  return {
+    refreshTime: row.refresh_time ?? defaultSettings.refreshTime,
+    refreshMode: row.refresh_mode === 'random' ? 'random' : 'fixed',
+    refreshIntervalDays: Math.min(365, Math.max(1, Number(row.refresh_interval_days) || 1)),
+    randomStart: row.random_start ?? defaultSettings.randomStart,
+    randomEnd: row.random_end ?? defaultSettings.randomEnd,
+  };
+}
+
+function getSettings(userId) {
+  const row = db.prepare('SELECT * FROM console_settings WHERE user_id = ?').get(userId);
+  return settingsFromRow(row);
+}
+
+// 下一次更新时间的零点，按北京时间计算（返回 UTC 毫秒时间戳）
+function beijingDayStartMs(ms) {
+  return Math.floor((ms + BEIJING_OFFSET_MS) / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;
+}
+
+function generateNextRefreshAt(settings, fromMs = Date.now()) {
+  const days = Math.min(365, Math.max(1, Number(settings.refreshIntervalDays) || 1));
+  // 间隔 N 天：从今天起第 N 天（N=1 即明天）开始可更新
+  let targetDayStart = beijingDayStartMs(fromMs) + days * DAY_MS;
+  let minuteOfDay;
+  if (settings.refreshMode === 'random') {
+    let start = parseTimeToMinutes(settings.randomStart);
+    let end = parseTimeToMinutes(settings.randomEnd);
+    if (start > end) [start, end] = [end, start];
+    minuteOfDay = start + Math.floor(Math.random() * (end - start + 1));
+  } else {
+    minuteOfDay = parseTimeToMinutes(settings.refreshTime);
+  }
+  let targetMs = targetDayStart + minuteOfDay * MINUTE_MS;
+  if (targetMs <= fromMs) {
+    // 极端情况（如设置被保存时正好落在目标分钟或更晚）：顺延一个间隔周期
+    targetMs = targetDayStart + days * DAY_MS + minuteOfDay * MINUTE_MS;
+  }
+  return new Date(targetMs).toISOString();
+}
+
+// 配置被修改时：为当前用户的所有账号重新生成下次更新随机时间
+function rescheduleAccounts(userId, settings) {
+  const rows = db.prepare('SELECT id FROM accounts WHERE user_id = ?').all(userId);
+  const update = db.prepare('UPDATE accounts SET next_refresh_at = ? WHERE id = ?');
+  const nowMs = Date.now();
+  for (const { id } of rows) {
+    update.run(generateNextRefreshAt(settings, nowMs), id);
+  }
+}
+
+// 当前账号数据获取成功时：重新生成该账号下次数据更新的随机时间
+function markAccountRefreshSuccess(accountId) {
+  const row = db.prepare('SELECT user_id FROM accounts WHERE id = ?').get(accountId);
+  if (!row) return;
+  const settings = getSettings(row.user_id);
+  db.prepare('UPDATE accounts SET next_refresh_at = ? WHERE id = ?').run(
+    generateNextRefreshAt(settings),
+    accountId
+  );
+}
 
 function refreshAllAccounts(userId) {
   const existing = bulkRefreshes.get(userId);
@@ -719,38 +801,86 @@ function refreshAllAccounts(userId) {
 }
 
 function runScheduledRefreshes() {
-  const beijing = new Date(Date.now() + 8 * 3600 * 1000).toISOString();
-  const day = beijing.slice(0, 10);
-  const time = beijing.slice(11, 16);
-  const users = db.prepare(`
-    SELECT DISTINCT a.user_id FROM accounts a LEFT JOIN console_settings s ON s.user_id = a.user_id
-    WHERE COALESCE(s.refresh_time, ?) = ? AND (s.last_refresh_day IS NULL OR s.last_refresh_day <> ?)
-  `).all(defaultRefreshTime, time, day);
-  const mark = db.prepare(`
-    INSERT INTO console_settings (user_id, last_refresh_day) VALUES (?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET last_refresh_day = excluded.last_refresh_day
-  `);
-  for (const { user_id: userId } of users) {
-    mark.run(userId, day);
-    refreshAllAccounts(userId);
+  const nowMs = Date.now();
+  const rows = db.prepare(`
+    SELECT id, user_id FROM accounts
+     WHERE next_refresh_at IS NULL OR next_refresh_at <= ?
+     ORDER BY id
+  `).all(new Date(nowMs).toISOString());
+  if (!rows.length) return;
+  const byUser = new Map();
+  for (const row of rows) {
+    if (!byUser.has(row.user_id)) byUser.set(row.user_id, []);
+    byUser.get(row.user_id).push(row.id);
+  }
+  const update = db.prepare('UPDATE accounts SET next_refresh_at = ? WHERE id = ?');
+  for (const [userId, accountIds] of byUser) {
+    const settings = getSettings(userId);
+    for (const accountId of accountIds) {
+      // 先写入下一次时间，避免同一账号在采集期间被重复触发；采集成功后会在 collectForAccount 内再次重新生成
+      update.run(generateNextRefreshAt(settings, nowMs), accountId);
+      if (collectLocks.has(accountId)) continue;
+      collectForAccount(accountId).catch((err) => {
+        console.error(`[scheduled refresh] account ${accountId} failed:`, err?.message || err);
+      });
+    }
   }
 }
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  const settings = db.prepare('SELECT refresh_time FROM console_settings WHERE user_id = ?').get(req.user.id);
-  res.json({ refreshTime: settings?.refresh_time ?? defaultRefreshTime });
+  res.json(getSettings(req.user.id));
 });
 
 app.put('/api/settings', requireAuth, (req, res) => {
-  const refreshTime = req.body?.refreshTime;
-  if (typeof refreshTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(refreshTime)) {
-    return res.status(400).json({ error: '请输入有效的更新时间' });
+  const body = req.body || {};
+  const refreshMode = body.refreshMode === 'random' ? 'random' : 'fixed';
+  const refreshTime = body.refreshTime;
+  const randomStart = body.randomStart;
+  const randomEnd = body.randomEnd;
+  const intervalDays = Number(body.refreshIntervalDays);
+  if (!Number.isInteger(intervalDays) || intervalDays < 1 || intervalDays > 365) {
+    return res.status(400).json({ error: '间隔天数需为 1-365 的整数' });
   }
+  if (refreshMode === 'fixed') {
+    if (typeof refreshTime !== 'string' || !TIME_RE.test(refreshTime)) {
+      return res.status(400).json({ error: '请输入有效的固定更新时间' });
+    }
+  } else {
+    if (typeof randomStart !== 'string' || !TIME_RE.test(randomStart) ||
+      typeof randomEnd !== 'string' || !TIME_RE.test(randomEnd)) {
+      return res.status(400).json({ error: '请输入有效的随机时间范围' });
+    }
+    if (parseTimeToMinutes(randomStart) >= parseTimeToMinutes(randomEnd)) {
+      return res.status(400).json({ error: '随机时间范围的开始时间需早于结束时间' });
+    }
+  }
+  const settings = {
+    refreshMode,
+    refreshTime: typeof refreshTime === 'string' && TIME_RE.test(refreshTime) ? refreshTime : defaultSettings.refreshTime,
+    randomStart: typeof randomStart === 'string' && TIME_RE.test(randomStart) ? randomStart : defaultSettings.randomStart,
+    randomEnd: typeof randomEnd === 'string' && TIME_RE.test(randomEnd) ? randomEnd : defaultSettings.randomEnd,
+    refreshIntervalDays: intervalDays,
+  };
   db.prepare(`
-    INSERT INTO console_settings (user_id, refresh_time) VALUES (?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET refresh_time = excluded.refresh_time
-  `).run(req.user.id, refreshTime);
-  res.json({ refreshTime });
+    INSERT INTO console_settings (user_id, refresh_time, refresh_mode, refresh_interval_days, random_start, random_end, last_refresh_day)
+    VALUES (?, ?, ?, ?, ?, ?, NULL)
+    ON CONFLICT(user_id) DO UPDATE SET
+      refresh_time = excluded.refresh_time,
+      refresh_mode = excluded.refresh_mode,
+      refresh_interval_days = excluded.refresh_interval_days,
+      random_start = excluded.random_start,
+      random_end = excluded.random_end,
+      last_refresh_day = NULL
+  `).run(
+    req.user.id,
+    settings.refreshTime,
+    settings.refreshMode,
+    settings.refreshIntervalDays,
+    settings.randomStart,
+    settings.randomEnd
+  );
+  rescheduleAccounts(req.user.id, settings);
+  res.json(settings);
 });
 
 const sessionFields = { gamesafe: 'session_file', credit: 'credit_session_file', cf: 'cf_session_file' };
@@ -808,10 +938,13 @@ app.post('/api/settings/sessions/import', requireAuth, (req, res) => {
   const replaced = [];
   db.exec('BEGIN');
   try {
-    const insert = db.prepare('INSERT INTO accounts (user_id, platform, uid, nickname, created_at) VALUES (?, ?, ?, ?, ?)');
+    const insert = db.prepare(
+      'INSERT INTO accounts (user_id, platform, uid, nickname, next_refresh_at, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    const importSettings = getSettings(userId);
     archive.accounts.forEach((item, index) => {
       const row = targets[index];
-      const id = row?.id ?? Number(insert.run(userId, item.platform, item.uid || null, item.nickname || null, nowIso()).lastInsertRowid);
+      const id = row?.id ?? Number(insert.run(userId, item.platform, item.uid || null, item.nickname || null, generateNextRefreshAt(importSettings), nowIso()).lastInsertRowid);
       for (const [kind, session] of Object.entries(item.sessions)) {
         const field = sessionFields[kind];
         const filename = path.join(SESSION_DIR, `import-${id}-${kind}-${crypto.randomUUID()}.json`);
@@ -1075,6 +1208,18 @@ app.use((err, req, res, next) => {
 db.prepare("UPDATE accounts SET collect_status = 'idle' WHERE collect_status = 'running'").run();
 db.prepare("UPDATE accounts SET credit_status = 'idle' WHERE credit_status = 'running'").run();
 db.prepare("UPDATE accounts SET cf_status = 'idle' WHERE cf_status = 'running'").run();
+
+// 兼容旧数据：为尚未生成下次更新时间的账号生成随机更新时间（按用户分别生成）
+{
+  const pending = db.prepare('SELECT id, user_id FROM accounts WHERE next_refresh_at IS NULL').all();
+  if (pending.length) {
+    const update = db.prepare('UPDATE accounts SET next_refresh_at = ? WHERE id = ?');
+    const nowMs = Date.now();
+    for (const { id, user_id: userId } of pending) {
+      update.run(generateNextRefreshAt(getSettings(userId), nowMs), id);
+    }
+  }
+}
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`[server] 已启动：http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);

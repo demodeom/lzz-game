@@ -444,12 +444,23 @@ a {
   text-decoration: none;
 }
 
-.settings-actions input[type='time'] {
+.settings-actions input[type='time'],
+.settings-actions input[type='number'],
+.settings-actions select {
   min-height: 40px;
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   font: inherit;
+  background: #fff;
+}
+
+.settings-actions input[type='number'] {
+  width: 84px;
+}
+
+.settings-actions label {
+  color: var(--muted);
 }
 
 .page-head {
@@ -1019,6 +1030,21 @@ html:has(.detail-drawer[open]) {
   gap: 4px;
   min-width: 132px;
   max-width: 180px;
+}
+
+.update-time-cell {
+  display: grid;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.update-time-last {
+  color: var(--text);
+}
+
+.update-time-next {
+  color: var(--primary);
+  font-size: 12px;
 }
 
 .credit-main {

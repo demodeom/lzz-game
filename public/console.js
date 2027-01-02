@@ -450,7 +450,16 @@
       el('td', null, creditSummaryEl(account)),
       cell(change > 0 ? `+${change}` : change, changeClass),
       el('td', null, cfSummaryEl(account)),
-      cell(fmtDateTime(updatedAt)),
+      el(
+        'td',
+        null,
+        el(
+          'div',
+          { class: 'update-time-cell' },
+          el('span', { class: 'update-time-last', text: fmtDateTime(updatedAt) }),
+          el('span', { class: 'update-time-next', text: `下次 ${fmtDateTime(account.nextRefreshAt)}` })
+        )
+      ),
       el('td', { class: 'account-row-actions' }, actions)
     );
   }
@@ -1690,7 +1699,24 @@
   const consoleLink = $('.console-nav a');
   const settingsBtn = $('#settingsBtn');
   const refreshTime = $('#refreshTime');
+  const refreshMode = $('#refreshMode');
+  const refreshIntervalDays = $('#refreshIntervalDays');
+  const randomStart = $('#randomStart');
+  const randomEnd = $('#randomEnd');
+  const fixedTimeRow = $('#fixedTimeRow');
+  const randomTimeRow = $('#randomTimeRow');
   const saveScheduleBtn = $('#saveScheduleBtn');
+  const scheduleInputs = [refreshTime, refreshMode, refreshIntervalDays, randomStart, randomEnd];
+  function setScheduleDisabled(disabled) {
+    for (const input of scheduleInputs) input.disabled = disabled;
+    saveScheduleBtn.disabled = disabled;
+  }
+  function syncScheduleMode() {
+    const random = refreshMode.value === 'random';
+    fixedTimeRow.hidden = random;
+    randomTimeRow.hidden = !random;
+  }
+  refreshMode.addEventListener('change', syncScheduleMode);
   function showSettings(show) {
     $('#settingsView').hidden = !show;
     $('#listView').hidden = show;
@@ -1707,13 +1733,16 @@
   settingsBtn.addEventListener('click', async () => {
     if (!$('#settingsView').hidden) return;
     showSettings(true);
-    refreshTime.disabled = true;
-    saveScheduleBtn.disabled = true;
+    setScheduleDisabled(true);
     try {
       const settings = await api('/api/settings');
       refreshTime.value = settings.refreshTime;
-      refreshTime.disabled = false;
-      saveScheduleBtn.disabled = false;
+      refreshMode.value = settings.refreshMode;
+      refreshIntervalDays.value = settings.refreshIntervalDays;
+      randomStart.value = settings.randomStart;
+      randomEnd.value = settings.randomEnd;
+      syncScheduleMode();
+      setScheduleDisabled(false);
     } catch (err) {
       toast(err.message);
       showSettings(false);
@@ -1724,8 +1753,18 @@
     event.preventDefault();
     saveScheduleBtn.disabled = true;
     try {
-      await api('/api/settings', { method: 'PUT', body: { refreshTime: refreshTime.value } });
+      await api('/api/settings', {
+        method: 'PUT',
+        body: {
+          refreshMode: refreshMode.value,
+          refreshTime: refreshTime.value,
+          refreshIntervalDays: Number(refreshIntervalDays.value),
+          randomStart: randomStart.value,
+          randomEnd: randomEnd.value,
+        },
+      });
       toast('定时更新时间已保存');
+      await refreshAccounts().catch(() => {});
     } catch (err) {
       toast(err.message);
     } finally {
