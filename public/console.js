@@ -169,6 +169,7 @@
     accountsSig: '',
     bulkRefresh: null,
     accountSort: { key: null, direction: 'descending' },
+    activeTag: null,
     listTimer: null,
     view: 'list',
     detail: { id: null, tab: 'punish', data: null, sig: '', timer: null, loading: false },
@@ -228,6 +229,45 @@
     }
   }
 
+  function renderTagGroups(wrap, accounts) {
+    const groups = new Map();
+    for (const account of accounts) {
+      for (const tag of account.tags || []) {
+        if (!groups.has(tag)) groups.set(tag, []);
+        groups.get(tag).push(account);
+      }
+    }
+    if (!groups.size) return;
+    if (state.activeTag && !groups.has(state.activeTag)) state.activeTag = null;
+    const tagList = [...groups.keys()];
+    const visible = state.activeTag ? groups.get(state.activeTag) : accounts;
+    const box = el(
+      'div',
+      { class: 'tag-groups', role: 'group', 'aria-label': '分组标签' },
+      el('div', { class: 'tag-groups-title', text: '分组标签' }),
+      el(
+        'div',
+        { class: 'tag-group-buttons' },
+        tagList.map((tag) => el(
+          'button',
+          {
+            class: `tag-group-btn${state.activeTag === tag ? ' active' : ''}`,
+            type: 'button',
+            'aria-pressed': state.activeTag === tag ? 'true' : 'false',
+            onclick: () => {
+              state.activeTag = state.activeTag === tag ? null : tag;
+              renderAccounts();
+            },
+          },
+          el('span', { class: 'tag-group-name', text: tag }),
+          el('span', { class: 'tag-group-count', text: String(groups.get(tag).length) })
+        ))
+      )
+    );
+    wrap.append(box);
+    return visible;
+  }
+
   function renderAccounts() {
     const wrap = $('#accounts');
     const scrollLeft = $('.table-wrap', wrap)?.scrollLeft ?? 0;
@@ -256,18 +296,20 @@
       return;
     }
 
+    const visibleAccounts = renderTagGroups(wrap, state.accounts);
+
     const columns = [
       ['账号'], ['状态'], ['处罚记录'], ['举报记录'],
       ['腾讯游戏信用分', 'creditScore'], ['近 2 天信用分变化', 'creditChange2d'], ['穿越火线安全分', 'cfScore'], ['数据更新时间'], ['操作'],
     ];
     const { key, direction } = state.accountSort;
-    const accounts = key ? [...state.accounts].sort((a, b) => {
+    const accounts = key ? [...visibleAccounts].sort((a, b) => {
       const left = a[key];
       const right = b[key];
       if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
       if (!Number.isFinite(right)) return -1;
       return direction === 'ascending' ? left - right : right - left;
-    }) : state.accounts;
+    }) : visibleAccounts;
     const tableWrap = el(
       'div',
       { class: 'table-wrap account-table-wrap', tabIndex: 0, role: 'region', 'aria-label': '账号列表' },

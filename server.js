@@ -204,6 +204,57 @@ function readCollection(accountId, kind) {
   }
 }
 
+const PUNISH_DURATION_TAGS = [
+  { type: '封号', seconds: 86400, label: '全区封号1天' },
+  { type: '封号', seconds: 3 * 86400, label: '全区封号3天' },
+  { type: '封号', seconds: 15 * 86400, label: '全区封号15天' },
+  { type: '封号', seconds: 30 * 86400, label: '全区封号30天' },
+  { type: '封号', seconds: 90 * 86400, label: '全区封号90天' },
+  { type: '封号', seconds: 10 * 365 * 86400, label: '全区封号10年' },
+  { type: '封号', seconds: 20 * 365 * 86400, label: '全区封号20年' },
+  { type: '禁赛', seconds: 3 * 86400, label: '排位禁赛3天' },
+  { type: '禁赛', seconds: 12 * 86400, label: '排位禁赛12天' },
+  { type: '禁赛', seconds: 15 * 86400, label: '排位禁赛15天' },
+  { type: '禁赛', seconds: 30 * 86400, label: '排位禁赛30天' },
+  { type: '禁赛', seconds: 90 * 86400, label: '排位禁赛90天' },
+];
+
+function punishDurationLabel(type, duration) {
+  const seconds = Number(duration);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const found = PUNISH_DURATION_TAGS.find((tag) => tag.type === type && tag.seconds === seconds);
+  return found ? found.label : null;
+}
+
+const CREDIT_TAGS = [
+  { max: 200, label: '信用分不良' },
+  { max: 350, label: '信用分一般' },
+  { max: 550, label: '信用分不错' },
+  { max: 750, label: '信用分良好' },
+  { max: 950, label: '信用分优秀' },
+  { max: Infinity, label: '信用分卓越' },
+];
+
+function accountTags(account, punish) {
+  const tags = new Set();
+  if (Number.isFinite(account.cfScore) && account.cfScore < 90) tags.add('禁止排位(<90分)');
+  if (Number.isFinite(account.creditScore)) {
+    const creditTag = CREDIT_TAGS.find((item) => account.creditScore < item.max);
+    if (creditTag) tags.add(creditTag.label);
+  }
+  if (punish) {
+    for (const item of [...(punish.active || []), ...(punish.history || [])]) {
+      if (!item) continue;
+      const zone = String(item.zone || '');
+      const label = punishDurationLabel(item.type, item.duration);
+      if (!label) continue;
+      if (zone && zone !== '全区') continue;
+      tags.add(label);
+    }
+  }
+  return [...tags];
+}
+
 function creditChange2d(credit) {
   if (!Array.isArray(credit?.history)) return null;
   const history = credit.history
@@ -980,6 +1031,7 @@ app.get('/api/accounts', requireAuth, (req, res) => {
   res.json({ accounts: rows.map((row) => ({
     ...toAccountDTO(row),
     creditChange2d: creditChange2d(readCollection(row.id, 'credit')),
+    tags: accountTags(toAccountDTO(row), readCollection(row.id, 'punish')),
   })), refresh: bulkRefreshes.get(req.user.id) ?? null });
 });
 
