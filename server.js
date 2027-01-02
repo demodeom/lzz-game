@@ -227,32 +227,54 @@ function punishDurationLabel(type, duration) {
 }
 
 const CREDIT_TAGS = [
-  { max: 200, label: '信用分不良' },
-  { max: 350, label: '信用分一般' },
-  { max: 550, label: '信用分不错' },
-  { max: 750, label: '信用分良好' },
-  { max: 950, label: '信用分优秀' },
-  { max: Infinity, label: '信用分卓越' },
+  { max: 200, label: '信用分不良', level: 0 },
+  { max: 350, label: '信用分一般', level: 1 },
+  { max: 550, label: '信用分不错', level: 2 },
+  { max: 750, label: '信用分良好', level: 3 },
+  { max: 950, label: '信用分优秀', level: 4 },
+  { max: Infinity, label: '信用分卓越', level: 5 },
 ];
 
+const PUNISH_LEVELS = {
+  '全区封号1天': 0,
+  '全区封号3天': 1,
+  '全区封号15天': 2,
+  '全区封号30天': 3,
+  '全区封号90天': 4,
+  '全区封号10年': 5,
+  '全区封号20年': 6,
+  '排位禁赛3天': 0,
+  '排位禁赛12天': 1,
+  '排位禁赛15天': 2,
+  '排位禁赛30天': 3,
+  '排位禁赛90天': 4,
+};
+
 function accountTags(account, punish) {
-  const tags = new Set();
-  if (Number.isFinite(account.cfScore) && account.cfScore < 90) tags.add('禁止排位(<90分)');
+  const tags = new Map();
+  const add = (group, label, level) => {
+    if (!tags.has(label)) tags.set(label, { group, label, level });
+  };
+  if (Number.isFinite(account.cfScore) && account.cfScore < 90) {
+    add('cf', '禁止排位(<90分)', 0);
+  }
   if (Number.isFinite(account.creditScore)) {
     const creditTag = CREDIT_TAGS.find((item) => account.creditScore < item.max);
-    if (creditTag) tags.add(creditTag.label);
+    if (creditTag) add('credit', creditTag.label, creditTag.level);
   }
   if (punish) {
-    for (const item of [...(punish.active || []), ...(punish.history || [])]) {
+    // 仅统计当前生效中的处罚
+    for (const item of punish.active || []) {
       if (!item) continue;
       const zone = String(item.zone || '');
       const label = punishDurationLabel(item.type, item.duration);
       if (!label) continue;
       if (zone && zone !== '全区') continue;
-      tags.add(label);
+      const group = label.startsWith('排位禁赛') ? 'banMatch' : 'ban';
+      add(group, label, PUNISH_LEVELS[label] ?? 0);
     }
   }
-  return [...tags];
+  return [...tags.values()];
 }
 
 function creditChange2d(credit) {

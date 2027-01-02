@@ -233,14 +233,14 @@
     const groups = new Map();
     for (const account of accounts) {
       for (const tag of account.tags || []) {
-        if (!groups.has(tag)) groups.set(tag, []);
-        groups.get(tag).push(account);
+        if (!groups.has(tag.label)) groups.set(tag.label, { tag, accounts: [] });
+        groups.get(tag.label).accounts.push(account);
       }
     }
     if (!groups.size) return;
     if (state.activeTag && !groups.has(state.activeTag)) state.activeTag = null;
     const tagList = [...groups.keys()];
-    const visible = state.activeTag ? groups.get(state.activeTag) : accounts;
+    const visible = state.activeTag ? groups.get(state.activeTag).accounts : accounts;
     const box = el(
       'div',
       { class: 'tag-groups', role: 'group', 'aria-label': '分组标签' },
@@ -248,20 +248,23 @@
       el(
         'div',
         { class: 'tag-group-buttons' },
-        tagList.map((tag) => el(
-          'button',
-          {
-            class: `tag-group-btn${state.activeTag === tag ? ' active' : ''}`,
-            type: 'button',
-            'aria-pressed': state.activeTag === tag ? 'true' : 'false',
-            onclick: () => {
-              state.activeTag = state.activeTag === tag ? null : tag;
-              renderAccounts();
+        tagList.map((tag) => {
+          const { group, level } = groups.get(tag).tag;
+          return el(
+            'button',
+            {
+              class: `tag-group-btn tag-${group} tag-level-${level}${state.activeTag === tag ? ' active' : ''}`,
+              type: 'button',
+              'aria-pressed': state.activeTag === tag ? 'true' : 'false',
+              onclick: () => {
+                state.activeTag = state.activeTag === tag ? null : tag;
+                renderAccounts();
+              },
             },
-          },
-          el('span', { class: 'tag-group-name', text: tag }),
-          el('span', { class: 'tag-group-count', text: String(groups.get(tag).length) })
-        ))
+            el('span', { class: 'tag-group-name', text: tag }),
+            el('span', { class: 'tag-group-count', text: String(groups.get(tag).accounts.length) })
+          );
+        })
       )
     );
     wrap.append(box);

@@ -988,13 +988,81 @@ html:has(.detail-drawer[open]) {
 }
 
 .tag-group-btn:hover {
-  border-color: var(--primary);
-  color: var(--primary);
+  border-color: currentColor;
 }
 
 .tag-group-btn.active {
-  background: var(--primary);
-  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.12), 0 4px 10px rgba(20, 30, 60, 0.12);
+  font-weight: 600;
+}
+
+/* 穿越火线安全分：红色系 */
+.tag-group-btn.tag-cf {
+  background: #fdecec;
+  border-color: #f6b9b9;
+  color: #b91c1c;
+}
+
+.tag-group-btn.tag-cf.active {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+
+/* 封号：橙色系，按处罚时长由浅到深 */
+.tag-group-btn.tag-ban {
+  background: #fff4e6;
+  border-color: #f8c98d;
+  color: #b45309;
+}
+
+.tag-group-btn.tag-ban.tag-level-1 { background: #ffebd1; border-color: #f5b56a; }
+.tag-group-btn.tag-ban.tag-level-2 { background: #ffe1b8; border-color: #f0a04b; }
+.tag-group-btn.tag-ban.tag-level-3 { background: #ffd59a; border-color: #e88b2e; color: #9a4400; }
+.tag-group-btn.tag-ban.tag-level-4 { background: #ffc67a; border-color: #dd7719; color: #8a3a00; }
+.tag-group-btn.tag-ban.tag-level-5 { background: #f7a94f; border-color: #c96a10; color: #fff; }
+.tag-group-btn.tag-ban.tag-level-6 { background: #e8891f; border-color: #a85608; color: #fff; }
+
+.tag-group-btn.tag-ban.active {
+  background: #b45309;
+  border-color: #b45309;
+  color: #fff;
+}
+
+/* 排位禁赛：紫色系，按禁赛时长由浅到深 */
+.tag-group-btn.tag-banMatch {
+  background: #f3edff;
+  border-color: #cfbcf7;
+  color: #6d28d9;
+}
+
+.tag-group-btn.tag-banMatch.tag-level-1 { background: #e9dfff; border-color: #bfa4f3; }
+.tag-group-btn.tag-banMatch.tag-level-2 { background: #ddcfff; border-color: #ab8bef; color: #5b21b6; }
+.tag-group-btn.tag-banMatch.tag-level-3 { background: #cdb8ff; border-color: #9670e8; color: #4c1d95; }
+.tag-group-btn.tag-banMatch.tag-level-4 { background: #b899f7; border-color: #7c4ddb; color: #fff; }
+
+.tag-group-btn.tag-banMatch.active {
+  background: #6d28d9;
+  border-color: #6d28d9;
+  color: #fff;
+}
+
+/* 腾讯游戏信用分：蓝色系，按等级由浅到深 */
+.tag-group-btn.tag-credit {
+  background: #eef6ff;
+  border-color: #b6d6fb;
+  color: #1d4ed8;
+}
+
+.tag-group-btn.tag-credit.tag-level-1 { background: #dcecff; border-color: #9cc6f8; }
+.tag-group-btn.tag-credit.tag-level-2 { background: #c5e0ff; border-color: #7db3f2; color: #1e40af; }
+.tag-group-btn.tag-credit.tag-level-3 { background: #a9d0ff; border-color: #5e9be8; color: #1e3a8a; }
+.tag-group-btn.tag-credit.tag-level-4 { background: #86baf7; border-color: #3f7fd6; color: #fff; }
+.tag-group-btn.tag-credit.tag-level-5 { background: #4f8ee8; border-color: #2f6bff; color: #fff; }
+
+.tag-group-btn.tag-credit.active {
+  background: #1f56e0;
+  border-color: #1f56e0;
   color: #fff;
 }
 
@@ -1011,7 +1079,12 @@ html:has(.detail-drawer[open]) {
   font-weight: 600;
 }
 
-.tag-group-btn.active .tag-group-count {
+.tag-group-btn.active .tag-group-count,
+.tag-group-btn.tag-ban.tag-level-5 .tag-group-count,
+.tag-group-btn.tag-ban.tag-level-6 .tag-group-count,
+.tag-group-btn.tag-banMatch.tag-level-4 .tag-group-count,
+.tag-group-btn.tag-credit.tag-level-4 .tag-group-count,
+.tag-group-btn.tag-credit.tag-level-5 .tag-group-count {
   background: rgba(255, 255, 255, 0.25);
 }
 
